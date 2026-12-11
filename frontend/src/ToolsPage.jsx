@@ -4,7 +4,7 @@ import { api, uid, downloadDocument, saved, save } from "./mini-client";
 const CATEGORY_META = [
   { id: "research", label: "Research" },
   { id: "files", label: "Create & edit files" },
-  { id: "google", label: "Google Workspace" },
+  { id: "google", label: "Google & Gmail" },
   { id: "github", label: "GitHub" },
   { id: "other", label: "Other tools" },
 ];
@@ -13,7 +13,12 @@ function categoryFor(tool) {
   if (tool.name.startsWith("github.")) return "github";
   if (["web.search", "web.read", "research.sources"].includes(tool.name)) return "research";
   if (["documents.", "presentations.", "spreadsheets."].some((prefix) => tool.name.startsWith(prefix))) return "files";
-  if (tool.service === "google_workspace" || tool.name.startsWith("google.")) return "google";
+  if (
+    tool.service === "google_workspace"
+    || tool.name.startsWith("google.")
+    || tool.name.startsWith("calendar.")
+    || tool.name.startsWith("email.")
+  ) return "google";
   return "other";
 }
 
@@ -193,10 +198,8 @@ export default function ToolsPage({ onAsk }) {
     refresh();
   }, [refresh]);
 
-  // These are the live Mini catalog operations. Gmail is intentionally not
-  // surfaced here; the rebuild does not offer a Gmail integration.
   const tools = useMemo(
-    () => data.tools.filter((tool) => !tool.name.startsWith("email.")),
+    () => data.tools,
     [data.tools],
   );
   const categories = CATEGORY_META
@@ -207,7 +210,7 @@ export default function ToolsPage({ onAsk }) {
     `${tool.title} ${tool.description}`.toLowerCase().includes(filter.toLowerCase()),
   );
   const tool = tools.find((item) => item.name === selected);
-  const visibleRuns = data.runs.filter((run) => !run.tool?.startsWith("email."));
+  const visibleRuns = data.runs;
   const pending = visibleRuns.filter((run) => run.status === "awaiting_approval");
   const resultTitle = (name) => tools.find((item) => item.name === name)?.title || readable(name);
 

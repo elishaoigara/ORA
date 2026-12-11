@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./mini-client";
 
+const SERVICE_LABELS = [
+  ["gmail", "Gmail"],
+  ["drive", "Drive"],
+  ["docs", "Docs"],
+  ["sheets", "Sheets"],
+  ["calendar", "Calendar"],
+  ["contacts", "Contacts"],
+  ["tasks", "Tasks"],
+];
+
 export default function GoogleConnection() {
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -47,7 +57,7 @@ export default function GoogleConnection() {
   }
 
   async function disconnect() {
-    if (!window.confirm("Disconnect Google Workspace from ORA? ORA will lose this authorization; your Google files and calendar events remain in your Google account.")) return;
+    if (!window.confirm("Disconnect Google Workspace & Gmail from ORA? ORA will lose this authorization; your emails, files, tasks, contacts, and calendar events remain in your Google account.")) return;
     setBusy(true);
     setMessage("");
     try {
@@ -63,9 +73,9 @@ export default function GoogleConnection() {
 
   return (
     <section className="panel settings-panel google-connection" aria-labelledby="google-heading">
-      <h2 id="google-heading">Google Workspace</h2>
-      <p>With your consent, ORA can read Drive files, read calendars, create or update calendar events, and read or edit Google Docs and Sheets. ORA does not connect Gmail here.</p>
-      <p className="muted">Changes proposed through ORA tools remain review-gated. You approve each exact operation before it runs.</p>
+      <h2 id="google-heading">Google Workspace & Gmail</h2>
+      <p>With one sign-in, ORA can search and read Gmail, draft or send approved emails, search and read Drive files, read or edit Google Docs and Sheets, manage Google Calendar events, search Google Contacts, and manage Google Tasks.</p>
+      <p className="muted">Changes proposed through ORA tools (including sending or drafting emails, editing Docs/Sheets, and updating Calendar or Tasks) remain review-gated. You approve each exact operation before it runs.</p>
 
       {loading && <p role="status">Checking Google connection…</p>}
       {loadError && (
@@ -80,6 +90,18 @@ export default function GoogleConnection() {
             {status.connected ? `Connected${status.email ? ` as ${status.email}` : ""}` : "Not connected"}
           </span>
         </p>
+      )}
+      {!loading && status?.services && (
+        <div className="button-row" aria-label="Connected Google services">
+          {SERVICE_LABELS.map(([key, label]) => (
+            <span key={key} className={`status-pill ${status.services[key] ? "success" : ""}`}>
+              {label}: {status.services[key] ? "Ready" : "Not granted"}
+            </span>
+          ))}
+        </div>
+      )}
+      {!loading && status?.needs_upgrade && (
+        <p className="muted">New Google services (such as Gmail, Contacts, or Tasks) are available. Click <strong>Reconnect Google</strong> below to grant the updated permissions.</p>
       )}
       {!loading && status && !status.configured && (
         <p className="muted">Google Cloud OAuth and server-side token encryption need one-time backend setup before you can connect.</p>

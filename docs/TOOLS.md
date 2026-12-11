@@ -24,13 +24,11 @@ Capabilities: allowed-repository list, overview, recent commits, file tree, text
 
 Proposed code changes require a current base SHA, one to five regular text files, at most 30,000 characters per file and 60,000 in total. ORA shows a unified diff before approval and checks the base again before publishing. Credential files, symlinks, deletions and workflow edits are not supported by this patch tool. The PR is marked draft and explicitly says it has not been tested by ORA's runtime. Use your repository's CI before merging. Code execution, dependency installation, merging, deployments and broad refactors are separate capabilities, not implied by this assistant.
 
-## Google Calendar and Gmail
+## Google Workspace, Calendar and Gmail
 
-Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REFRESH_TOKEN` in Render. These must represent the Google account you intend ORA to use. Enable Gmail API and Google Calendar API in that OAuth client's Google Cloud project. Obtain an offline-access refresh token through Google's OAuth flow (the OAuth Playground with **Use your own OAuth credentials** is one setup option). The application does not currently provide an interactive Google sign-in button.
+ORA connects Gmail, Google Drive, Google Docs, Google Sheets, Google Calendar, Google Contacts, and Google Tasks through a single interactive OAuth sign-in (**Connections → Google Workspace & Gmail → Connect Google**). Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` (`https://<backend>/api/v2/google/callback`), and `ORA_GOOGLE_TOKEN_KEY` on Render; see [Google Workspace & Gmail setup](GOOGLE_WORKSPACE_SETUP.md) for step-by-step instructions. Legacy `GOOGLE_REFRESH_TOKEN` remains supported as an optional Gmail fallback.
 
-Request only needed scopes: Calendar events and free/busy access for scheduling; Gmail read-only for search/read, compose for drafts, and send for sending. Your refresh token must cover the enabled features. Scope verification/testing-mode rules depend on your Google OAuth configuration; a token obtained in testing mode may expire and need replacing. See the official scope documentation. Credentials are used server-side only.
-
-Calendar tools list events and free intervals in an explicit, timezone-aware interval of at most 31 days. Event creation requires review and does not add invitees. Gmail search returns up to five messages; message reads return plain text/snippet without attachments. Draft creation and sending require separate explicit approvals with the recipient, subject and body shown. Sending is never retried automatically after an ambiguous failure.
+Calendar tools list events and free intervals in an explicit, timezone-aware interval of at most 31 days; creating, updating, or deleting events requires review and does not add invitees. Gmail search returns up to five messages; message reads return plain text/snippet without attachments. Draft creation and sending require separate explicit approvals with the recipient, subject and body shown. Sending is never retried automatically after an ambiguous failure.
 
 ## Research
 

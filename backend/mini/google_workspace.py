@@ -1,4 +1,4 @@
-"""Owner-consented Google Workspace OAuth; encrypted credentials never leave the server."""
+"""Owner-consented Google Workspace + Gmail OAuth; encrypted credentials never leave the server."""
 import base64
 import hashlib
 import hmac
@@ -13,16 +13,40 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+SERVICE_SCOPES = {
+    'email': ['https://www.googleapis.com/auth/userinfo.email'],
+    'calendar': [
+        'https://www.googleapis.com/auth/calendar.readonly',
+        'https://www.googleapis.com/auth/calendar.events',
+    ],
+    'drive': ['https://www.googleapis.com/auth/drive.readonly'],
+    'docs': ['https://www.googleapis.com/auth/documents'],
+    'sheets': ['https://www.googleapis.com/auth/spreadsheets'],
+    'gmail': [
+        'https://www.googleapis.com/auth/gmail.readonly',
+        'https://www.googleapis.com/auth/gmail.compose',
+        'https://www.googleapis.com/auth/gmail.send',
+    ],
+    'contacts': ['https://www.googleapis.com/auth/contacts.readonly'],
+    'tasks': ['https://www.googleapis.com/auth/tasks'],
+}
 SCOPES = [
-    'https://www.googleapis.com/auth/userinfo.email',
-    'https://www.googleapis.com/auth/calendar.readonly',
-    'https://www.googleapis.com/auth/calendar.events',
-    'https://www.googleapis.com/auth/drive.readonly',
-    'https://www.googleapis.com/auth/documents',
-    'https://www.googleapis.com/auth/spreadsheets',
+    scope
+    for group in ('email', 'calendar', 'drive', 'docs', 'sheets', 'gmail', 'contacts', 'tasks')
+    for scope in SERVICE_SCOPES[group]
 ]
 _db = None
 COOKIE = 'ora_google_oauth'
+
+
+def requested_scopes():
+    raw = os.getenv('ORA_GOOGLE_SCOPES', '').strip()
+    if raw:
+        custom = [s.strip() for s in raw.replace(',', ' ').split() if s.strip().startswith('https://www.googleapis.com/auth/')]
+        if custom:
+            base = SERVICE_SCOPES['email']
+            return list(dict.fromkeys(base + custom))
+    return list(SCOPES)
 
 
 def hash_value(value):
@@ -71,20 +95,52 @@ def credential():
     return unseal(encoded) if encoded else None
 
 
-def connected():
+def granted_scopes():
     try:
         c = credential()
-        return bool(configured() and c and c.get('refresh_token') and set(SCOPES) <= set(c.get('scopes', [])))
+        return set(c.get('scopes', [])) if c else set()
+    except Exception:
+        return set()
+
+
+def connected(required=None):
+    try:
+        c = credential()
+        if not (configured() and c and c.get('refresh_token')):
+            return False
+        granted = set(c.get('scopes', []))
+        if required is not None:
+            needed = set(SERVICE_SCOPES[required] if isinstance(required, str) and required in SERVICE_SCOPES else required)
+            return needed <= granted
+        return bool(set(SERVICE_SCOPES['email']) <= granted and len(granted) > 1)
     except Exception:
         # A missing key or unreachable workspace must report "not connected",
         # never break chat or the tool catalog.
         return False
 
 
+def services_status():
+    granted = granted_scopes()
+    has_workspace = connected()
+    legacy_gmail = all(os.getenv(k) for k in ('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN'))
+    out = {}
+    for key in ('calendar', 'drive', 'docs', 'sheets', 'gmail', 'contacts', 'tasks'):
+        ok = has_workspace and set(SERVICE_SCOPES[key]) <= granted
+        if key == 'gmail' and not ok and legacy_gmail:
+            ok = True
+        out[key] = ok
+    return out
+
+
 def connection_id():
     if _db is None:
         return None
-    return _db().read().get('google_private', {}).get('connection_id')
+    cid = _db().read().get('google_private', {}).get('connection_id')
+    if cid:
+        return cid
+    if all(os.getenv(k) for k in ('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN')):
+        return 'env-refresh-token'
+    return None
 
 
 def token_post(data):
@@ -99,10 +155,10 @@ def token_post(data):
         raise HTTPException(502, 'Google authorization failed. Reconnect Google from Connections.') from None
 
 
-def access_token():
+def access_token(required=None):
     c = credential()
-    if not c or not connected():
-        raise HTTPException(503, 'Connect Google in ORA Connections first.')
+    if not c or not connected(required):
+        raise HTTPException(503, 'Connect Google in ORA Connections first (or reconnect to grant required Google permissions).')
     # Refresh per request; never cache credentials in client data or tool results.
     result = token_post({'client_id': os.getenv('GOOGLE_CLIENT_ID'),
                          'client_secret': os.getenv('GOOGLE_CLIENT_SECRET'),
@@ -126,7 +182,11 @@ def install(app, db, identity, owner, limited):
             c = credential()
         except HTTPException:
             pass
+        granted = set(c.get('scopes', [])) if c else set()
+        needs_upgrade = bool(connected() and not (set(requested_scopes()) <= granted))
         return {'configured': configured(), 'connected': connected(),
+                'needs_upgrade': needs_upgrade,
+                'services': services_status(),
                 'email': c.get('email', '') if c else '',
                 'can_manage': not bool(auth.get('device_id')),
                 'redirect_uri': redirect_uri() if not auth.get('device_id') else None}
@@ -162,7 +222,7 @@ def install(app, db, identity, owner, limited):
                                        'verifier': verifier, 'session': pending['session'], 'expires': time.time() + 600})
         db().mutate(claim)
         params = {'client_id': os.getenv('GOOGLE_CLIENT_ID'), 'redirect_uri': redirect_uri(),
-                  'response_type': 'code', 'scope': ' '.join(SCOPES), 'access_type': 'offline',
+                  'response_type': 'code', 'scope': ' '.join(requested_scopes()), 'access_type': 'offline',
                   'prompt': 'consent select_account', 'state': state_nonce,
                   'code_challenge': base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('='),
                   'code_challenge_method': 'S256'}
@@ -198,7 +258,7 @@ def install(app, db, identity, owner, limited):
                                  'code_verifier': pending['verifier'], 'redirect_uri': redirect_uri(),
                                  'grant_type': 'authorization_code'})
             scopes = result.get('scope', '').split()
-            if not result.get('refresh_token') or not set(SCOPES) <= set(scopes):
+            if not result.get('refresh_token') or not set(requested_scopes()) <= set(scopes):
                 raise HTTPException(400, 'Google did not grant all requested permissions or offline access. Reconnect and approve the requested services.')
             email = ''
             try:
