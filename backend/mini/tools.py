@@ -53,10 +53,12 @@ define('research.sources','Research with sources','Find current public sources w
 define('calendar.list','Read calendar','List events in a timezone-aware start/end interval up to 31 days.','start end',service='google_workspace')
 define('calendar.free','Find free time','Find free intervals between timezone-aware start/end, up to 31 days.','start end',service='google_workspace')
 define('calendar.create','Create calendar event','Prepare an event with exact start/end. No guests added automatically.','title start end description?',True,'google_workspace')
-define('email.search','Find email','Search Gmail and return subject/from/snippet, max five messages.','query',service='google')
-define('email.read','Read email','Read message headers and plain text content.','id',service='google')
-define('email.draft','Draft email','Create a Gmail draft for review.','to subject body',True,'google')
-define('email.send','Send email','Send exactly the approved recipient, subject and body.','to subject body',True,'google')
+define('calendar.update','Update calendar event','Update an existing event in your primary calendar by event ID after review.','id title? start? end? description?',True,'google_workspace')
+define('calendar.delete','Delete calendar event','Delete an existing event from your primary calendar by event ID after review.','id',True,'google_workspace')
+define('email.search','Find email','Search Gmail and return subject/from/snippet, max five messages.','query',service='google_workspace')
+define('email.read','Read email','Read message headers and plain text content.','id',service='google_workspace')
+define('email.draft','Draft email','Create a Gmail draft for review.','to subject body',True,'google_workspace')
+define('email.send','Send email','Send exactly the approved recipient, subject and body.','to subject body',True,'google_workspace')
 define('phone.action','Prepare phone action','Prepare a dialer, SMS composer, map destination or browser URL. kind is dial, sms, maps, browser, timer (seconds) or alarm (HH:MM, phone local time). Never reports a message sent or call made.','kind target body?')
 define('weather.outlook','Weather outlook','Read stored forecasts with timestamps. For live travel forecasts provide latitude and longitude explicitly.','latitude? longitude?')
 define('documents.list','My files','List saved documents, presentations and spreadsheets with IDs and versions.')
@@ -76,12 +78,17 @@ define('routines.list','My routines','List saved routines and last-run status.')
 define('routines.run','Run routine','Run a saved read-only routine with bounded work.','id')
 
 define('google.drive.search','Search Google Drive','Find files by name. Returns IDs and links.','query',service='google_workspace')
+define('google.drive.read','Read Google Drive file','Read metadata and text content of a Drive file or export text from a Google Doc/Sheet/Slide.','id',service='google_workspace')
 define('google.docs.read','Read Google Doc','Read a Google document using its file ID.','id',service='google_workspace')
 define('google.docs.create','Create Google Doc','Create a document in the connected Google account.','title text',True,'google_workspace')
 define('google.docs.append','Append to Google Doc','Append exact text after approval; rejects stale document revisions.','id text',True,'google_workspace')
 define('google.sheets.read','Read Google Sheet','Read an A1 range, for example Sheet1!A1:F50.','id range',service='google_workspace')
 define('google.sheets.create','Create Google Sheet','Create a Google spreadsheet. rows is a JSON array of arrays; strings stay literal.','title rows',True,'google_workspace')
 define('google.sheets.write','Write Google Sheet cells','Overwrite an explicit A1 range with JSON rows after review. Check range dimensions; no formulas are executed.','id range rows',True,'google_workspace')
+define('google.contacts.search','Search Google Contacts','Search your Google Contacts by name, email, or phone number.','query',service='google_workspace')
+define('google.tasks.list','List Google Tasks','List tasks in your Google Tasks list (defaults to @default).','list_id? include_completed?',service='google_workspace')
+define('google.tasks.create','Create Google Task','Prepare a task in Google Tasks for review.','title notes? due? list_id?',True,'google_workspace')
+define('google.tasks.complete','Complete Google Task','Mark a Google Task completed after review.','id list_id?',True,'google_workspace')
 
 BY_NAME={t['name']:t for t in CATALOG}
 
@@ -98,17 +105,33 @@ def json_value(value):
         except ValueError: fail('Invalid structured input.')
     return value
 
-def connected(service):
+def _google_scope_group(tool_name):
+    if not tool_name: return None
+    if tool_name.startswith('email.'): return 'gmail'
+    if tool_name.startswith('calendar.'): return 'calendar'
+    if tool_name.startswith('google.drive.'): return 'drive'
+    if tool_name.startswith('google.docs.'): return 'docs'
+    if tool_name.startswith('google.sheets.'): return 'sheets'
+    if tool_name.startswith('google.contacts.'): return 'contacts'
+    if tool_name.startswith('google.tasks.'): return 'tasks'
+    return None
+
+def connected(service, tool_name=None):
     if service=='google_workspace':
         from mini.google_workspace import connected as workspace_connected
-        return workspace_connected()
+        group = _google_scope_group(tool_name)
+        if workspace_connected(group):
+            return True
+        if group == 'gmail' and all(os.getenv(k) for k in ('GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REFRESH_TOKEN')):
+            return True
+        return False
     if service=='github': return bool(os.getenv('GITHUB_TOKEN') and allowed_repos())
     if service=='google': return all(os.getenv(k) for k in ('GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REFRESH_TOKEN'))
     if service=='search': return bool(os.getenv('TAVILY_API_KEY'))
     return True
 
 def catalog():
-    return [dict(t,connected=connected(t['service'])) for t in CATALOG]
+    return [dict(t,connected=connected(t['service'],t['name'])) for t in CATALOG]
 
 def allowed_repos():
     return [r.strip() for r in os.getenv('ORA_GITHUB_REPOS','').split(',') if re.fullmatch(r'[\w.-]+/[\w.-]+',r.strip())]
@@ -137,17 +160,22 @@ def gh(path,method='GET',body=None,params=None):
 
 def google(path,method='GET',body=None,params=None,gmail=False):
     # Credentials never enter tool arguments, model context or audit results.
+    from mini.google_workspace import access_token, connected as workspace_connected
     if not gmail:
-        from mini.google_workspace import access_token
-        return http('https://www.googleapis.com/calendar/v3'+path,method,body,{'Authorization':'Bearer '+access_token()},params)
-    try:
-        r=requests.post('https://oauth2.googleapis.com/token',data={
-            'client_id':os.getenv('GOOGLE_CLIENT_ID'),'client_secret':os.getenv('GOOGLE_CLIENT_SECRET'),
-            'refresh_token':os.getenv('GOOGLE_REFRESH_TOKEN'),'grant_type':'refresh_token'},timeout=(5,10))
-        r.raise_for_status();token=r.json()['access_token']
-    except (requests.RequestException,ValueError,KeyError): fail('Google authorization expired or is not configured.',503)
-    base='https://gmail.googleapis.com/gmail/v1/users/me' if gmail else 'https://www.googleapis.com/calendar/v3'
-    return http(base+path,method,body,{'Authorization':'Bearer '+token},params)
+        return http('https://www.googleapis.com/calendar/v3'+path,method,body,{'Authorization':'Bearer '+access_token('calendar')},params)
+    token=None
+    if workspace_connected('gmail'):
+        token=access_token('gmail')
+    elif all(os.getenv(k) for k in ('GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REFRESH_TOKEN')):
+        try:
+            r=requests.post('https://oauth2.googleapis.com/token',data={
+                'client_id':os.getenv('GOOGLE_CLIENT_ID'),'client_secret':os.getenv('GOOGLE_CLIENT_SECRET'),
+                'refresh_token':os.getenv('GOOGLE_REFRESH_TOKEN'),'grant_type':'refresh_token'},timeout=(5,10))
+            r.raise_for_status();token=r.json()['access_token']
+        except (requests.RequestException,ValueError,KeyError): fail('Google authorization expired or is not configured.',503)
+    else:
+        fail('Connect Google in ORA Connections first (and ensure Gmail permissions are granted).',503)
+    return http('https://gmail.googleapis.com/gmail/v1/users/me'+path,method,body,{'Authorization':'Bearer '+token},params)
 
 def date(value):
     try:
@@ -341,7 +369,7 @@ def execute_read(name,a,state,auth):
         if not routine:fail('Routine not found.',404)
         if not routine.get('enabled'):fail('Routine is disabled.',403)
         for step in routine['steps']:
-            if step['tool'] in state.get('disabled_tools',[]) or not connected(BY_NAME[step['tool']]['service']):fail('A routine tool is disabled or disconnected.',403)
+            if step['tool'] in state.get('disabled_tools',[]) or not connected(BY_NAME[step['tool']]['service'], step['tool']):fail('A routine tool is disabled or disconnected.',403)
         return [{'tool':step['tool'],'result':execute_read(step['tool'],step.get('args',{}),state,auth)} for step in routine['steps']]
     fail('Unknown read tool.')
 
@@ -385,6 +413,24 @@ def prepare(name,a,state,auth):
             if not t:fail('Task not found.',404)
             if t['version']!=num(a.get('version')):fail('Task version changed. Read it again.',409)
     if name=='calendar.create':interval(a)
+    if name in ('calendar.update','calendar.delete'):
+        eid=text(a.get('id'),200)
+        if not re.fullmatch(r'[A-Za-z0-9_-]{3,200}',eid):fail('Invalid calendar event ID.')
+        existing=google('/calendars/primary/events/'+quote(eid,safe=''))
+        if name=='calendar.delete':
+            clean={'id':eid}
+            return clean,{'action':'delete','id':eid,'summary':existing.get('summary',''),'start':existing.get('start'),'end':existing.get('end')}
+        clean={'id':eid}
+        if a.get('title') is not None and str(a.get('title')).strip():clean['title']=text(a.get('title'),250)
+        if a.get('description') is not None:clean['description']=str(a.get('description'))[:8000]
+        if a.get('start') or a.get('end'):
+            start_raw=a.get('start') or (existing.get('start') or {}).get('dateTime')
+            end_raw=a.get('end') or (existing.get('end') or {}).get('dateTime')
+            if not start_raw or not end_raw:fail('Provide both start and end ISO timestamps with timezone offset.')
+            s_dt,e_dt=interval({'start':start_raw,'end':end_raw})
+            clean['start']=s_dt.isoformat();clean['end']=e_dt.isoformat()
+        if len(clean)==1:fail('Provide at least one field (title, start, end, or description) to update.')
+        return clean,{'current':{'summary':existing.get('summary',''),'start':existing.get('start'),'end':existing.get('end')},'changes':clean}
     if name.startswith('email.'):
         if not re.fullmatch(r'[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+',str(a.get('to',''))) or any('\n' in str(a.get(k,'')) or '\r' in str(a.get(k,'')) for k in ('to','subject')):fail('Use one explicit email address and a single-line subject.')
     if name in ('documents.create','documents.edit','presentations.create','presentations.edit','spreadsheets.create','spreadsheets.edit'):
@@ -419,7 +465,7 @@ def prepare(name,a,state,auth):
     if name=='routines.save':
         steps=json_value(a.get('steps'))
         if not isinstance(steps,list) or not 1<=len(steps)<=3:fail('A routine needs one to three read steps.')
-        safe={'briefing','tasks.list','weather.outlook','notifications.digest','github.builds','github.issues','knowledge.search','calculator'}
+        safe={'briefing','tasks.list','weather.outlook','notifications.digest','github.builds','github.issues','knowledge.search','calculator','email.search','google.tasks.list','google.drive.search'}
         for step in steps:
             if not isinstance(step,dict) or step.get('tool') not in safe or not isinstance(step.get('args',{}),dict):fail('Routine step is not an allowed bounded read tool.')
         if a.get('hour') not in (None,''):
@@ -458,6 +504,17 @@ def write_tool(name,a,store,auth,run_id,operation):
     if name=='calendar.create':
         start,end=interval(a)
         return google('/calendars/primary/events','POST',{'id':run_id,'summary':text(a.get('title'),250),'description':str(a.get('description',''))[:8000],'start':{'dateTime':start.isoformat()},'end':{'dateTime':end.isoformat()}})
+    if name=='calendar.update':
+        body={}
+        if 'title' in a:body['summary']=text(a['title'],250)
+        if 'description' in a:body['description']=str(a['description'])[:8000]
+        if 'start' in a and 'end' in a:
+            s_dt,e_dt=interval(a)
+            body['start']={'dateTime':s_dt.isoformat()};body['end']={'dateTime':e_dt.isoformat()}
+        return google('/calendars/primary/events/'+quote(a['id'],safe=''),'PATCH',body)
+    if name=='calendar.delete':
+        google('/calendars/primary/events/'+quote(a['id'],safe=''),'DELETE')
+        return {'deleted':True,'id':a['id']}
     if name in ('email.draft','email.send'):
         msg=EmailMessage();msg['To']=a['to'];msg['Subject']=text(a.get('subject'),250);msg.set_content(text(a.get('body'),20000))
         raw=base64.urlsafe_b64encode(msg.as_bytes()).decode()
@@ -502,7 +559,7 @@ class Runtime:
         meta=BY_NAME.get(name)
         if not meta:fail('Unknown tool.')
         if name in self.store.read().get('disabled_tools',[]):fail('This tool is disabled by the owner.',403)
-        if not connected(meta['service']):fail('Connect '+meta['service']+' in backend settings first.',503)
+        if not connected(meta['service'], name):fail('Connect '+meta['service']+' in backend settings first.',503)
         if not isinstance(args,dict) or len(json.dumps(args))>180000:fail('Tool input is too large.')
         for field in meta['fields']:
             if field['required'] and args.get(field['name']) in (None,''):fail('Missing '+field['label'])
@@ -547,7 +604,7 @@ class Runtime:
         if not execute:return r
         try:
             if r['tool'] in self.store.read().get('disabled_tools',[]):fail('This tool is disabled.')
-            if not connected(BY_NAME[r['tool']]['service']):fail('Connection is no longer available.')
+            if not connected(BY_NAME[r['tool']]['service'], r['tool']):fail('Connection is no longer available.')
             if BY_NAME[r['tool']]['service']=='google_workspace':
                 from mini.google_workspace import connection_id
                 if not r['args'].get('_google_connection') or r['args']['_google_connection']!=connection_id():
