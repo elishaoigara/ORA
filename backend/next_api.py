@@ -49,19 +49,114 @@ def db():
     return store
 
 
+STORE_RETRY_INITIAL_SECONDS = 5.0
+STORE_RETRY_MAX_SECONDS = 60.0
+
+
+def _store_unavailable_reason(exc):
+    """Classify a store connection failure without echoing the raw driver error.
+
+    psycopg errors can embed hostnames, IP addresses and other connection
+    details that should not be copied into logs or responses (the same reason
+    the companion tick logs only exception types).
+    """
+    text = str(exc).lower()
+    if text.startswith('database_url is required'):
+        return 'DATABASE_URL is not configured'
+    if text.startswith('use sslmode='):
+        return 'DATABASE_URL must use sslmode=require or stronger'
+    if 'exceeded the quota' in text or 'exceeded quota' in text or 'quota' in text:
+        return 'database provider quota exceeded (raise the plan/limit in the provider console)'
+    if 'too many connections' in text or 'remaining connection slots' in text:
+        return 'database connection limit reached'
+    if 'password authentication failed' in text or 'no password supplied' in text or 'authentication failed' in text:
+        return 'database authentication failed (check DATABASE_URL credentials)'
+    if 'could not translate host name' in text or 'name or service not known' in text:
+        return 'database host name does not resolve (check DATABASE_URL host)'
+    if 'network is unreachable' in text or 'connection refused' in text or 'timed out' in text or 'timeout' in text:
+        return 'database host unreachable'
+    if 'ssl' in text or 'tls' in text:
+        return 'database TLS negotiation failed (use sslmode=require)'
+    return 'database connection failed'
+
+
+def _is_store_config_error(exc):
+    """True for misconfiguration that retrying cannot fix (fail fast, stay degraded)."""
+    return isinstance(exc, RuntimeError) and (
+        str(exc).startswith('DATABASE_URL is required')
+        or str(exc).startswith('Use sslmode='))
+
+
+async def _connect_store():
+    """Connect the workspace store, retrying transient/provider outages.
+
+    Previously ``Store()`` ran inline in lifespan, so a provider outage (for
+    example Neon rejecting connections after the project quota was exceeded)
+    killed the process during startup and Render crash-looped the instance,
+    retrying from scratch every few seconds. Now lifespan yields immediately:
+    workspace endpoints return 503 via ``db()`` and ``/api/health`` fails its
+    probe while this task retries with backoff, and the app recovers on its
+    own once the provider accepts connections again. Configuration errors are
+    not retried — they need a fixed ``DATABASE_URL`` and a restart.
+    """
+    global store
+    if store is not None:
+        return
+    delay = STORE_RETRY_INITIAL_SECONDS
+    while store is None:
+        try:
+            # Store() does blocking network I/O; keep it off the event loop.
+            candidate = await asyncio.to_thread(Store)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            reason = _store_unavailable_reason(exc)
+            if _is_store_config_error(exc):
+                logger.error(
+                    'Workspace store is misconfigured (%s); workspace endpoints '
+                    'return 503 until DATABASE_URL is fixed and the service restarts.',
+                    reason)
+                return
+            logger.warning(
+                'Workspace store unavailable (%s: %s). Retrying in %.0fs; '
+                'workspace endpoints return 503 meanwhile.',
+                type(exc).__name__, reason, delay)
+            await asyncio.sleep(delay)
+            delay = min(STORE_RETRY_MAX_SECONDS, delay * 2)
+            continue
+        if store is None:
+            store = candidate
+            logger.info('Workspace store connected.')
+            if os.getenv('RENDER_EXTERNAL_URL') and os.getenv('TELEGRAM_BOT_TOKEN'):
+                from mini.telegram import automatic_setup
+                threading.Thread(target=automatic_setup, args=(store,), daemon=True).start()
+        else:
+            # A store was installed meanwhile (tests assign ``api.store``).
+            candidate.close()
+        return
+
+
 @asynccontextmanager
 async def lifespan(app):
     global store, bridge_task
-    store = Store()
-    if os.getenv('RENDER_EXTERNAL_URL') and os.getenv('TELEGRAM_BOT_TOKEN'):
-        from mini.telegram import automatic_setup
-        threading.Thread(target=automatic_setup, args=(store,), daemon=True).start()
+    # Do not block startup on the database: if the provider is down or over
+    # quota, the process stays up (health 503, workspace endpoints 503) and
+    # _connect_store keeps retrying instead of crash-looping on Render.
+    store_task = None if store is not None else asyncio.create_task(_connect_store())
     # One service hosts the API and the WhatsApp bridge. A no-op unless the bridge
     # is configured, so deployments without WhatsApp are unaffected.
     bridge_task = asyncio.create_task(wa_bridge.supervise())
     try:
         yield
     finally:
+        if store_task is not None:
+            store_task.cancel()
+            try:
+                await store_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
         bridge_task.cancel()
         try:
             await bridge_task
@@ -70,7 +165,9 @@ async def lifespan(app):
         except Exception:
             pass
         await wa_bridge.stop()
-        store.close()
+        if store is not None:
+            store.close()
+            store = None
 
 
 app = FastAPI(title='ORA Mini', version='2.0.0', lifespan=lifespan,

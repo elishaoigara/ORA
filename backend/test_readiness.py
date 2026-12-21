@@ -1,9 +1,13 @@
 """Regression coverage for deployment probes and companion readiness."""
+import asyncio
 import os
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 from datetime import datetime, timedelta, timezone
+
+from fastapi.testclient import TestClient
 
 import test_mini
 import next_api as api
@@ -159,3 +163,69 @@ class ReadinessTests(unittest.TestCase):
             {'title': 'High', 'done': False, 'priority': 1, 'due_at': None},
         ]}
         self.assertEqual(suggestions(state)[0]['detail'], 'High')
+
+
+class StoreStartupTests(unittest.TestCase):
+    """A database provider outage must degrade to 503s, not crash-loop startup.
+
+    Regression for the Neon quota incident: ``Store()`` raising in lifespan
+    exited the process and Render restarted it every few seconds, each time
+    dumping the full multi-host psycopg error. The app now stays up, logs a
+    sanitized reason, and retries until the provider accepts connections.
+    """
+
+    def setUp(self):
+        self._saved_store = api.store
+        api.store = None
+
+    def tearDown(self):
+        api.store = self._saved_store
+
+    def test_unavailable_reason_classifies_quota_without_leaking_error_text(self):
+        exc = RuntimeError(
+            'ERROR: Your account or project has exceeded the quota. '
+            'Upgrade your plan. password=supersecretvalue host=ep-example.invalid')
+        reason = api._store_unavailable_reason(exc)
+        self.assertIn('quota', reason)
+        self.assertNotIn('supersecretvalue', reason)
+        self.assertNotIn('ep-example.invalid', reason)
+
+    def test_connect_store_retries_after_quota_error_then_connects(self):
+        fake_store = Mock()
+        quota_error = RuntimeError(
+            'Your account or project has exceeded the quota. password=supersecretvalue')
+        with patch.dict(os.environ, {'RENDER_EXTERNAL_URL': '', 'TELEGRAM_BOT_TOKEN': ''}), \
+                patch.object(api, 'Store', side_effect=[quota_error, fake_store]) as store_factory, \
+                patch('asyncio.sleep', new=AsyncMock()), \
+                self.assertLogs('next_api', level='WARNING') as logs:
+            asyncio.run(api._connect_store())
+        self.assertIs(api.store, fake_store)
+        self.assertEqual(store_factory.call_count, 2)
+        joined = '\n'.join(logs.output)
+        self.assertIn('quota', joined)
+        self.assertNotIn('supersecretvalue', joined)
+
+    def test_connect_store_does_not_retry_configuration_errors(self):
+        config_error = RuntimeError('DATABASE_URL is required: Render Free cannot preserve SQLite')
+        with patch.dict(os.environ, {'RENDER_EXTERNAL_URL': '', 'TELEGRAM_BOT_TOKEN': ''}), \
+                patch.object(api, 'Store', side_effect=config_error) as store_factory, \
+                patch('asyncio.sleep', new=AsyncMock()), \
+                self.assertLogs('next_api', level='ERROR'):
+            asyncio.run(api._connect_store())
+        self.assertIsNone(api.store)
+        store_factory.assert_called_once()
+
+    def test_lifespan_stays_up_when_store_cannot_connect(self):
+        config_error = RuntimeError('DATABASE_URL is required: Render Free cannot preserve SQLite')
+        store_factory = Mock(side_effect=config_error)
+        with patch.object(api, 'Store', store_factory), \
+                patch.object(api.wa_bridge, 'supervise', new=AsyncMock(return_value=None)):
+            with TestClient(api.app) as client:
+                # Startup completed (no crash-loop) even though the store is down.
+                self.assertEqual(client.get('/').status_code, 200)
+                self.assertEqual(client.get('/api/health').status_code, 503)
+                deadline = time.monotonic() + 5
+                while not store_factory.called and time.monotonic() < deadline:
+                    time.sleep(0.01)
+        store_factory.assert_called_once()
+        self.assertIsNone(api.store)
