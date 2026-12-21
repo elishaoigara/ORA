@@ -65,9 +65,9 @@ class ReadinessTests(unittest.TestCase):
         self.assertIsNone(api.store.read().get('scheduler_completed_at'))
         self.assertEqual(api.store.read()['cron_lease'], 0)
 
-    def test_routine_failure_does_not_block_telegram_delivery(self):
+    def test_routine_failure_does_not_block_alert_dispatch(self):
         with patch('mini.routines.tick_routines', side_effect=RuntimeError('private-routine-detail')), \
-                patch.object(api, 'telegram_check') as briefing, patch.object(api, 'dispatch', return_value=2) as send:
+                patch.object(api, 'daily_check') as briefing, patch.object(api, 'dispatch', return_value=2) as send:
             response = self.tick()
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()['failed_stages'], ['routines'])
@@ -79,19 +79,19 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(api.store.read()['scheduler_error']['stages'], ['routines'])
 
     def test_briefing_failure_does_not_block_queued_alert_dispatch(self):
-        with patch('mini.routines.tick_routines'), patch.object(api, 'telegram_check', side_effect=ValueError('private-chat-id')), \
+        with patch('mini.routines.tick_routines'), patch.object(api, 'daily_check', side_effect=ValueError('private-detail')), \
                 patch.object(api, 'dispatch', return_value=1) as send:
             response = self.tick()
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json()['failed_stages'], ['telegram_briefing'])
+        self.assertEqual(response.json()['failed_stages'], ['daily_briefing'])
         self.assertEqual(response.json()['processed'], 1)
         send.assert_called_once()
-        self.assertNotIn('private-chat-id', response.text)
+        self.assertNotIn('private-detail', response.text)
 
     def test_weather_failure_does_not_block_other_stages(self):
         self.phone()
         with patch.object(api, 'weather_check', side_effect=RuntimeError('private-weather-detail')), \
-                patch('mini.routines.tick_routines') as routines, patch.object(api, 'telegram_check') as briefing, \
+                patch('mini.routines.tick_routines') as routines, patch.object(api, 'daily_check') as briefing, \
                 patch.object(api, 'dispatch', return_value=0) as send:
             response = self.tick()
         self.assertEqual(response.status_code, 503)
@@ -194,8 +194,7 @@ class StoreStartupTests(unittest.TestCase):
         fake_store = Mock()
         quota_error = RuntimeError(
             'Your account or project has exceeded the quota. password=supersecretvalue')
-        with patch.dict(os.environ, {'RENDER_EXTERNAL_URL': '', 'TELEGRAM_BOT_TOKEN': ''}), \
-                patch.object(api, 'Store', side_effect=[quota_error, fake_store]) as store_factory, \
+        with patch.object(api, 'Store', side_effect=[quota_error, fake_store]) as store_factory, \
                 patch('asyncio.sleep', new=AsyncMock()), \
                 self.assertLogs('next_api', level='WARNING') as logs:
             asyncio.run(api._connect_store())
@@ -207,8 +206,7 @@ class StoreStartupTests(unittest.TestCase):
 
     def test_connect_store_does_not_retry_configuration_errors(self):
         config_error = RuntimeError('DATABASE_URL is required: Render Free cannot preserve SQLite')
-        with patch.dict(os.environ, {'RENDER_EXTERNAL_URL': '', 'TELEGRAM_BOT_TOKEN': ''}), \
-                patch.object(api, 'Store', side_effect=config_error) as store_factory, \
+        with patch.object(api, 'Store', side_effect=config_error) as store_factory, \
                 patch('asyncio.sleep', new=AsyncMock()), \
                 self.assertLogs('next_api', level='ERROR'):
             asyncio.run(api._connect_store())
@@ -218,8 +216,7 @@ class StoreStartupTests(unittest.TestCase):
     def test_lifespan_stays_up_when_store_cannot_connect(self):
         config_error = RuntimeError('DATABASE_URL is required: Render Free cannot preserve SQLite')
         store_factory = Mock(side_effect=config_error)
-        with patch.object(api, 'Store', store_factory), \
-                patch.object(api.wa_bridge, 'supervise', new=AsyncMock(return_value=None)):
+        with patch.object(api, 'Store', store_factory):
             with TestClient(api.app) as client:
                 # Startup completed (no crash-loop) even though the store is down.
                 self.assertEqual(client.get('/').status_code, 200)

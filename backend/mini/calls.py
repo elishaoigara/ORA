@@ -20,10 +20,7 @@ def call_owner(store, request_id, text, scheduled=False):
     if not configured():
         raise HTTPException(409, 'Phone calls need TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER and ORA_CALL_PHONE_NUMBER on Render. Set the destination to your own number.')
     def claim(s):
-        telegram = s.get('telegram', {})
-        if not telegram.get('chat_id') or not telegram.get('user_id'):
-            raise HTTPException(403, 'Pair your private Telegram account first.')
-        if scheduled and not telegram.get('daily_calls'):
+        if scheduled and not s.get('settings', {}).get('daily_calls'):
             raise HTTPException(409, 'Daily calls are disabled.')
         if quiet(s['settings']):
             raise HTTPException(409, 'Calls are paused during your quiet hours.')
