@@ -55,7 +55,7 @@ function Result({ value, depth = 0, full = false }: { value: any; depth?: number
     <View style={{ gap: 8 }}>
       {Object.entries(value)
         .slice(0, full ? undefined : 80)
-        .filter(([k]) => !["node_id", "avatar_url", "gravatar_id"].includes(k))
+        .filter(([k]) => !["node_id", "avatar_url", "gravatar_id", "_google_connection"].includes(k))
         .map(([k, v]) => (
           <View
             key={k}

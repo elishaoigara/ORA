@@ -23,7 +23,7 @@ def tick_routines(store):
         results=[]
         for step in routine['steps']:
             try:
-                if step['tool'] in state.get('disabled_tools',[]) or not connected(BY_NAME[step['tool']]['service']):raise ValueError()
+                if step['tool'] in state.get('disabled_tools',[]) or not connected(BY_NAME[step['tool']]['service'], step['tool']):raise ValueError()
                 results.append({'tool':step['tool'],'result':execute_read(step['tool'],step.get('args',{}),state,{'device_id':device['id']})})
             except Exception:results.append({'tool':step['tool'],'error':'Unavailable; check connection settings.'})
         def save(s):

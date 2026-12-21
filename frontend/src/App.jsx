@@ -717,7 +717,7 @@ export default function App() {
   const actions = (data?.actions || []).filter(
     (item) => item.status === "pending" && item.expires_at > new Date().toISOString(),
   );
-  const pendingToolRuns = (data?.tool_runs || []).filter((item) => item.status === "awaiting_approval" && !item.tool?.startsWith("email."));
+  const pendingToolRuns = (data?.tool_runs || []).filter((item) => item.status === "awaiting_approval");
 
   const logout = () => {
     const accepted = window.confirm(
