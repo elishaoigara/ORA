@@ -1,6 +1,5 @@
-"""ORA Mini API: stateless Render compute, durable workspace, phone-first reminders."""
+"""ORA Mini API: stateless Render compute, durable workspace, personal AI core."""
 import asyncio
-import base64
 import hashlib
 import hmac
 import io
@@ -27,21 +26,14 @@ from mini.store import Store, now
 from mini.intelligence import respond, suggestions, ai_provider
 from mini.tools import Runtime, catalog, visible, BY_NAME, public_run, allowed_repos
 from mini.artifacts import metadata as file_metadata, render as render_file
-from mini.companion import weather_check, dispatch, alert, telegram_check, delivery_status, enabled as telegram_alerts_enabled
-from mini import wa_bridge
+from mini.companion import weather_check, dispatch, daily_check, delivery_status
 import re
 
 store = None
-bridge_task = None
 chat_lock = threading.Lock()
 rate_lock = threading.Lock()
 rates = defaultdict(deque)
 logger = logging.getLogger(__name__)
-
-# Private key/value keys (stored outside the workspace snapshot).
-WA_SESSION_KEY = 'whatsapp.session'
-WA_SESSION_MAX_BYTES = 512 * 1024
-
 
 def db():
     if store is None:
@@ -127,9 +119,6 @@ async def _connect_store():
         if store is None:
             store = candidate
             logger.info('Workspace store connected.')
-            if os.getenv('RENDER_EXTERNAL_URL') and os.getenv('TELEGRAM_BOT_TOKEN'):
-                from mini.telegram import automatic_setup
-                threading.Thread(target=automatic_setup, args=(store,), daemon=True).start()
         else:
             # A store was installed meanwhile (tests assign ``api.store``).
             candidate.close()
@@ -138,14 +127,11 @@ async def _connect_store():
 
 @asynccontextmanager
 async def lifespan(app):
-    global store, bridge_task
+    global store
     # Do not block startup on the database: if the provider is down or over
     # quota, the process stays up (health 503, workspace endpoints 503) and
     # _connect_store keeps retrying instead of crash-looping on Render.
     store_task = None if store is not None else asyncio.create_task(_connect_store())
-    # One service hosts the API and the WhatsApp bridge. A no-op unless the bridge
-    # is configured, so deployments without WhatsApp are unaffected.
-    bridge_task = asyncio.create_task(wa_bridge.supervise())
     try:
         yield
     finally:
@@ -157,14 +143,6 @@ async def lifespan(app):
                 pass
             except Exception:
                 pass
-        bridge_task.cancel()
-        try:
-            await bridge_task
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
-        await wa_bridge.stop()
         if store is not None:
             store.close()
             store = None
@@ -349,7 +327,7 @@ def pair(payload: Pair, request: Request):
 def snapshot(state, auth):
     data = {k: state[k] for k in ('revision', 'tasks', 'messages', 'memories', 'actions', 'settings')}
     data['documents'] = [file_metadata(d) for d in state['documents']]
-    data['devices'] = [{k: v for k, v in d.items() if k not in ('push_token', 'weather', 'telegram_alerts_chat_id', 'telegram_alerts_enabled')} | {'telegram_alerts_enabled': telegram_alerts_enabled(d, state), 'weather': {k: v for k, v in d.get('weather', {}).items() if k not in ('latitude', 'longitude')}} for d in state['devices'] if not d.get('revoked')]
+    data['devices'] = [{k: v for k, v in d.items() if k not in ('push_token', 'weather', 'telegram_alerts_chat_id', 'telegram_alerts_enabled')} | {'weather': {k: v for k, v in d.get('weather', {}).items() if k not in ('latitude', 'longitude')}} for d in state['devices'] if not d.get('revoked')]
     data['alerts'] = [{k: v for k, v in a.items() if k not in ('ticket', 'key', 'telegram_chat_id', 'lease', 'whatsapp_done')} for a in state.get('alerts', []) if not auth.get('device_id') or a['device_id'] == auth['device_id']]
     data['delivery'] = delivery_status(state)
     data['scheduler_at'] = state.get('scheduler_at')
@@ -702,28 +680,7 @@ def export(auth=Depends(owner)):
 def companion_operation(state, kind, p, auth):
     device = next((d for d in state['devices'] if d['id'] == auth.get('device_id') and not d.get('revoked')), None)
     if not device: raise HTTPException(403, 'Use a paired phone for companion settings.')
-    if kind in ('companion.push', 'companion.push.test'):
-        if kind == 'companion.push' and not p.get('token'):
-            device.pop('push_token', None)
-        else:
-            raise HTTPException(410, 'Remote alerts now use Telegram. Install the updated ORA app.')
-    elif kind == 'companion.telegram':
-        if type(p.get('enabled')) is not bool or type(p.get('private', True)) is not bool:
-            raise HTTPException(422, 'Choose whether to enable Telegram alerts and private contents.')
-        if p['enabled']:
-            status = delivery_status(state)
-            if not status['configured'] or not status['linked']:
-                raise HTTPException(409, 'Connect your Telegram account in web Connections first, then enable alerts here.')
-            device['telegram_alerts_chat_id'] = state['telegram']['chat_id']
-        else:
-            device.pop('telegram_alerts_chat_id', None)
-            for a in state.get('alerts', []):
-                if a['device_id'] == device['id'] and a['delivery'] in ('pending', 'retry', 'sending'):
-                    a['delivery'] = 'cancelled'
-        device['telegram_alerts_enabled'] = p['enabled']
-        device['private_notifications'] = p.get('private', True)
-        device.pop('push_token', None)
-    elif kind == 'companion.weather':
+    if kind == 'companion.weather':
         if not p.get('enabled'):
             device.pop('weather', None); device.pop('forecast', None)
         else:
@@ -739,10 +696,6 @@ def companion_operation(state, kind, p, auth):
             if a['device_id'] == device['id'] and (p.get('id') == a['id'] or p.get('all') is True): a['read'] = True
     elif kind == 'companion.alert.clear':
         state['alerts'] = [a for a in state.get('alerts', []) if a['device_id'] != device['id']]
-    elif kind == 'companion.telegram.test':
-        if not telegram_alerts_enabled(device, state) or not delivery_status(state)['configured']:
-            raise HTTPException(409, 'Connect Telegram and enable alerts on this phone first.')
-        alert(state, device['id'], 'test:'+uuid.uuid4().hex, 'ORA · Telegram test', 'Your ORA Telegram alert connection works.', 'alerts')
     else: raise HTTPException(422, 'Unknown companion operation.')
     return {'ok': True}
 
@@ -799,7 +752,7 @@ def companion_tick(authorization: str = Header(default='')):
                 return tick_routines(db())
             for stage, operation in (
                 ('routines', run_routines),
-                ('telegram_briefing', lambda: telegram_check(db())),
+                ('daily_briefing', lambda: daily_check(db())),
                 ('dispatch', lambda: dispatch(db())),
             ):
                 try:
@@ -835,178 +788,6 @@ def companion_tick(authorization: str = Header(default='')):
             record_failure('diagnostics', exc)
         return JSONResponse(status_code=503, content=result)
     return result
-
-
-_WA_IMPORTANT_WORDS = ('urgent', 'emergency', 'asap', 'help', 'call me', 'important',
-                      'haraka', 'saidia', 'piga simu')
-
-
-@app.post('/api/whatsapp/incoming')
-async def whatsapp_incoming(request: Request):
-    """Privacy-safe callback from whatsapp-sidecar for inbound messages.
-
-    Only messages that read as time-sensitive become a queued alert, so routine
-    WhatsApp traffic never turns into notification noise. The alert text is generic
-    and the queue is durable, so delivery survives a restart.
-    """
-    token = os.getenv('ORA_INTERNAL_TOKEN', '')
-    provided = request.headers.get('x-ora-token', '')
-    if len(token) < 16 or not hmac.compare_digest(provided.encode(), token.encode()):
-        raise HTTPException(401, 'Invalid bridge credentials.')
-    try:
-        payload = await request.json()
-    except Exception:
-        raise HTTPException(400, 'Invalid payload.')
-    if not isinstance(payload, dict):
-        raise HTTPException(400, 'Invalid payload.')
-    text = str(payload.get('body') or '')[:500]
-    if not text or not any(word in text.lower() for word in _WA_IMPORTANT_WORDS):
-        return {'ok': True, 'queued': False}
-    message_id = str(payload.get('id') or '')[:120] or digest(text)[:32]
-    sender = str(payload.get('fromName') or payload.get('from') or 'Someone')[:80]
-    source = f"the group {str(payload.get('groupName'))[:80]}" if payload.get('isGroup') else 'WhatsApp'
-    limited('wa-incoming', 20)
-
-    def queue(s):
-        alert(s, 'telegram-owner', f'whatsapp:{message_id}',
-              'ORA · Urgent WhatsApp message',
-              f'{sender} sent a message that reads as time-sensitive on {source}. Open ORA to review it.',
-              category='whatsapp')
-
-    db().mutate(queue)
-    return {'ok': True, 'queued': True}
-
-
-# ── WhatsApp bridge: session continuity and pairing ──────────────────────────
-# Render Free is destroyed and recreated around every sleep, so the linked-device
-# credentials cannot live on the container disk. The bridge saves them here and
-# restores them on boot, which is what turns "WhatsApp only works until the first
-# nap" into "WhatsApp reconnects by itself". These keys are deliberately outside
-# the workspace blob: no snapshot, export or read cache ever contains them.
-
-def bridge_token_ok(request):
-    """The bridge authenticates with ORA_INTERNAL_TOKEN, same as its webhooks."""
-    token = os.getenv('ORA_INTERNAL_TOKEN', '')
-    provided = request.headers.get('x-ora-token', '')
-    return len(token) >= 16 and hmac.compare_digest(provided.encode(), token.encode())
-
-
-def owner_token_ok(request, token=''):
-    """Owner-facing auth for browser pages: ?token= or X-ORA-Token with ORA_API_TOKEN."""
-    configured = os.getenv('ORA_API_TOKEN', '')
-    provided = token or request.headers.get('x-ora-token', '')
-    return bool(configured) and hmac.compare_digest(provided.encode(), configured.encode())
-
-
-@app.get('/api/whatsapp/session')
-def whatsapp_session_get(request: Request):
-    if not bridge_token_ok(request):
-        raise HTTPException(401, 'Invalid bridge credentials.')
-    value = db().kv_get(WA_SESSION_KEY)
-    if not value:
-        raise HTTPException(404, 'No saved WhatsApp session.')
-    return {'ok': True, 'b64': value}
-
-
-@app.put('/api/whatsapp/session')
-async def whatsapp_session_put(request: Request):
-    if not bridge_token_ok(request):
-        raise HTTPException(401, 'Invalid bridge credentials.')
-    try:
-        payload = await request.json()
-    except Exception:
-        raise HTTPException(400, 'Invalid payload.')
-    b64 = payload.get('b64') if isinstance(payload, dict) else None
-    if not isinstance(b64, str) or not b64 or len(b64) > WA_SESSION_MAX_BYTES:
-        raise HTTPException(400, 'Invalid session backup.')
-    try:
-        files = json.loads(base64.b64decode(b64, validate=True))
-        usable = isinstance(files, dict) and 'creds.json' in files
-    except Exception:
-        usable = False
-    if not usable:
-        raise HTTPException(400, 'Invalid session backup.')
-    db().kv_put(WA_SESSION_KEY, b64)
-    return {'ok': True}
-
-
-@app.delete('/api/whatsapp/session')
-def whatsapp_session_delete(request: Request, token: str = ''):
-    """Forget the saved link. The owner uses this to unlink deliberately."""
-    if not (bridge_token_ok(request) or owner_token_ok(request, token)):
-        raise HTTPException(401, 'Invalid bridge credentials.')
-    db().kv_delete(WA_SESSION_KEY)
-    return {'ok': True}
-
-
-@app.get('/api/v2/whatsapp/status')
-def whatsapp_status(auth=Depends(owner)):
-    """Booleans only: the linked phone number and the bridge URL stay private."""
-    if not wa_bridge.sidecar_base():
-        return {'enabled': False, 'linked': False, 'state': 'disabled'}
-    try:
-        from connectors.whatsapp import get_status
-        status = get_status() or {}
-    except Exception:
-        return {'enabled': True, 'linked': False, 'state': 'unreachable'}
-    state = str(status.get('state') or 'unknown')[:20]
-    return {'enabled': True, 'linked': state == 'open', 'state': state}
-
-
-@app.get('/api/whatsapp/pairing')
-def whatsapp_pairing(request: Request, token: str = ''):
-    """Owner-facing pairing page for the embedded bridge.
-
-    The bridge is loopback-only when it runs inside this service, so its QR cannot
-    be opened directly. Sign in once with
-    /api/whatsapp/pairing?token=<ORA_API_TOKEN> to link the phone. The page holds
-    no secrets: the sidecar secret never reaches the browser.
-    """
-    if not owner_token_ok(request, token):
-        raise HTTPException(401, 'Owner access is required.')
-    base = wa_bridge.sidecar_base()
-    if not base:
-        raise HTTPException(503, 'WhatsApp is not configured on this service.')
-    import requests
-    try:
-        result = requests.get(f'{base}/qr.json',
-                              headers={'x-api-secret': os.getenv('WA_API_SECRET', '')},
-                              timeout=10).json()
-    except Exception:
-        raise HTTPException(503, 'WhatsApp bridge is starting. Reload in a minute.') from None
-    linked = result.get('linked') is True
-    # Only a well-formed PNG data URL or pairing code is echoed into the page.
-    qr = result.get('qr') if isinstance(result.get('qr'), str) else ''
-    if not re.fullmatch(r'data:image/png;base64,[A-Za-z0-9+/=]+', qr):
-        qr = ''
-    code = result.get('code') if isinstance(result.get('code'), str) else ''
-    if not re.fullmatch(r'[A-Za-z0-9-]{4,12}', code):
-        code = ''
-    reload_href = '/api/whatsapp/pairing?token=' + str(token)
-    if linked:
-        body = ('<h1>WhatsApp is linked</h1>'
-                '<p>ORA can now send and receive through your WhatsApp account.</p>')
-    elif qr or code:
-        parts = ['<h1>Pair ORA with WhatsApp</h1>',
-                 '<p>WhatsApp → Settings → Linked devices → Link a device</p>']
-        if qr:
-            parts.append(f'<img alt="pairing QR" src="{qr}" width="320" height="320" />')
-        if code:
-            # Works when this page is open on the phone that cannot scan itself.
-            parts.append('<p>Or choose <strong>Link with phone number</strong> and enter<br>'
-                         f'<code style="font-size:1.5rem;letter-spacing:.2rem">{code}</code></p>')
-        parts.append('<p style="color:#666">This page refreshes automatically. Close it once paired.</p>')
-        body = ''.join(parts)
-    else:
-        body = ('<h1>Waiting for the bridge</h1>'
-                '<p>The WhatsApp bridge is connecting. This page retries automatically.</p>')
-    # Only refresh while pairing; a linked page that reloads forever is noise.
-    refresh = '' if linked else '<meta http-equiv="refresh" content="20">'
-    page = (f'<!doctype html><meta charset="utf-8"><title>ORA WhatsApp</title>{refresh}'
-            f'<body style="font:16px system-ui;padding:2rem;text-align:center;max-width:32rem;margin:auto">'
-            f'{body}<p><a href="{reload_href}" rel="noreferrer">Reload</a></p></body>')
-    return Response(page, media_type='text/html; charset=utf-8',
-                    headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'})
 
 
 def tool_operation(state, kind, payload, request_id, auth):
@@ -1092,8 +873,6 @@ from mini.workspaces import install as install_workspaces
 install_workspaces(app, db, identity, limited)
 from mini.desktop import install as install_desktop
 install_desktop(app, db, identity, owner, limited)
-from mini.telegram import install as install_telegram
-install_telegram(app, db, owner, chat, Chat, limited)
 
 
 

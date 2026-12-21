@@ -161,7 +161,6 @@ const CONNECTION_SECTIONS = [
   ["account-session", "Account & session"],
   ["google-workspace", "Google Workspace"],
   ["phone", "Phone"],
-  ["telegram", "Telegram"],
   ["voice", "Voice"],
   ["your-rhythm", "Your rhythm"],
   ["share-drafts", "Ready to share"],
@@ -268,14 +267,10 @@ export default function App() {
   const [uploadMessage, setUploadMessage] = useState("");
   const [pairCode, setPairCode] = useState("");
   const [pairCopied, setPairCopied] = useState(false);
-  const [telegram, setTelegram] = useState(null);
-  const [telegramError, setTelegramError] = useState("");
-  const [telegramLoading, setTelegramLoading] = useState(false);
   const [readiness, setReadiness] = useState(null);
   const [readinessError, setReadinessError] = useState("");
   const [readinessLoading, setReadinessLoading] = useState(false);
   const [shareStatus, setShareStatus] = useState("");
-  const [telegramLink, setTelegramLink] = useState(null);
   const [voices, setVoices] = useState([]);
   const [voice, setVoice] = useState(saved("voice", ""));
   const [autoSpeak, setAutoSpeak] = useState(false);
@@ -328,10 +323,6 @@ export default function App() {
     setUploadMessage("");
     setPairCode("");
     setPairCopied(false);
-    setTelegram(null);
-    setTelegramError("");
-    setTelegramLoading(false);
-    setTelegramLink(null);
     setReadiness(null);
     setReadinessError("");
     setReadinessLoading(false);
@@ -380,18 +371,6 @@ export default function App() {
       setReadinessError(e.message);
     } finally {
       setReadinessLoading(false);
-    }
-  }, []);
-  const refreshTelegram = useCallback(async () => {
-    setTelegramError("");
-    setTelegramLoading(true);
-    try {
-      setTelegram(await api("/telegram/status"));
-    } catch (e) {
-      setTelegram(null);
-      setTelegramError(e.message);
-    } finally {
-      setTelegramLoading(false);
     }
   }, []);
   const sync = useCallback(async () => {
@@ -507,10 +486,9 @@ export default function App() {
   }, [authenticated, sync]);
   useEffect(() => {
     if (authenticated && page === "connections") {
-      refreshTelegram();
       refreshReadiness();
     }
-  }, [authenticated, page, refreshTelegram, refreshReadiness]);
+  }, [authenticated, page, refreshReadiness]);
   useEffect(() => {
     save("draft", draft);
   }, [draft]);
@@ -1558,52 +1536,6 @@ export default function App() {
                       ))
                     ) : <p className="muted">No phone is paired yet.</p>}
                     <small>Phone awareness is user-controlled and limited to the permissions you grant in Android. ORA does not continuously listen through this web page.</small>
-                  </section>
-
-                  <section id="telegram" className="panel settings-panel">
-                    <div className="section-heading">
-                      <h2>Telegram</h2>
-                      <button className="button quiet" type="button" disabled={telegramLoading} onClick={refreshTelegram}>{telegramLoading ? "Checking…" : "Refresh status"}</button>
-                    </div>
-                    <p>Link a private Telegram conversation to chat with ORA there. The bot and webhook must be configured on your backend first.</p>
-                    {telegramLoading && !telegram && <p role="status">Checking Telegram setup…</p>}
-                    {telegramError && <div className="global-notice error-notice" role="alert"><div><strong>Could not check Telegram</strong><p>{telegramError}</p></div><button className="button secondary" type="button" onClick={refreshTelegram}>Retry</button></div>}
-                    {telegram && (
-                      <p><span className={`status-pill ${telegram.linked ? "success" : telegram.configured ? "warning" : ""}`}>{telegram.linked ? `Connected${telegram.first_name ? ` as ${telegram.first_name}` : ""}` : telegram.configured ? "Configured · not linked" : "Not configured"}</span></p>
-                    )}
-                    {telegram?.username && <p className="muted">Bot: @{telegram.username}</p>}
-                    {telegram?.setup_error && <p role="alert" className="error">{telegram.setup_error}</p>}
-                    {telegram?.webhook_active === false && telegram?.configured && <p className="muted">The Telegram webhook is inactive. You can retry activation below.</p>}
-                    {telegram?.delivery_error && <p role="alert" className="error">Delivery issue: {telegram.delivery_error}</p>}
-                    {telegram?.webhook_error && <p role="alert" className="error">Webhook issue: {telegram.webhook_error}</p>}
-                    {telegram?.pending_updates > 0 && <p className="muted">{telegram.pending_updates} Telegram update(s) waiting for delivery.</p>}
-                    {telegram?.configured && telegram?.public_url_configured && (
-                      <button disabled={busy} className="button secondary" type="button" onClick={() => run(async () => {
-                        await api("/telegram/setup", {});
-                        await refreshTelegram();
-                      })}>{telegram.webhook_active ? "Refresh Telegram webhook" : "Activate Telegram webhook"}</button>
-                    )}
-                    {telegram?.linked ? (
-                      <button disabled={busy} className="button destructive" type="button" onClick={() => {
-                        if (window.confirm("Disconnect Telegram from ORA? The bot will no longer be linked to this workspace. Your Telegram account itself is unchanged.")) {
-                          run(async () => {
-                            await api("/telegram/link", null, "DELETE");
-                            setTelegramLink(null);
-                            await refreshTelegram();
-                          });
-                        }
-                      }}>Disconnect Telegram</button>
-                    ) : telegram?.configured && telegram?.public_url_configured && telegram?.webhook_active ? (
-                      <>
-                        <button disabled={busy} className="button primary" type="button" onClick={() => run(async () => setTelegramLink(await api("/telegram/pairing-code", {})))}>Generate Telegram link</button>
-                        {telegramLink && <div className="pair-code"><a href={telegramLink.url} target="_blank" rel="noreferrer">Open @{telegram.username} in Telegram</a><small>One-time link · expires in 10 minutes.</small></div>}
-                      </>
-                    ) : telegram && !telegram.configured ? (
-                      <p className="muted">Telegram bot setup is not available on this backend yet.</p>
-                    ) : telegram?.configured && !telegram.public_url_configured ? (
-                      <p className="muted">Set the backend’s public HTTPS URL before Telegram can create a link.</p>
-                    ) : null}
-                    {telegram?.linked && <p className="muted">Send text or a voice note to the bot. ORA prepares changes for review; a message draft is not sent until you choose a recipient and send it in your messaging app.</p>}
                   </section>
 
                   <section id="voice" className="panel settings-panel">

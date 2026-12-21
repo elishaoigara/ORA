@@ -126,7 +126,7 @@ def origin_hint(request=None):
     redirect = redirect_uri()
     if redirect.endswith(CALLBACK_PATH):
         return redirect[:-len(CALLBACK_PATH)]
-    external = os.getenv('RENDER_EXTERNAL_URL', '').strip().rstrip('/')
+    external = (os.getenv('ORA_PUBLIC_URL', '') or os.getenv('RENDER_EXTERNAL_URL', '')).strip().rstrip('/')
     if external:
         return external
     base = str(getattr(request, 'base_url', '') or '').rstrip('/')
@@ -298,7 +298,10 @@ def install(app, db, identity, owner, limited):
             pass
         manage = not bool(auth.get('device_id'))
         detail = setup_detail(origin_hint(request) if manage else '')
+        granted = set(c.get('scopes', [])) if c else set()
         response = {'configured': detail['ready'], 'connected': connected(),
+                    'needs_upgrade': bool(c and not (set(requested_scopes()) <= granted)),
+                    'services': services_status(),
                     'email': c.get('email', '') if c else '',
                     'can_manage': manage,
                     'redirect_uri': detail['redirect_uri'] if manage else None,
@@ -333,14 +336,6 @@ def install(app, db, identity, owner, limited):
                    'Google answered, but these APIs are not enabled in the Google Cloud project: '
                    + ', '.join(disabled) + '. Enable them, then retry.')
         return {'ok': not disabled, 'email': email, 'apis': apis, 'message': message}
-        granted = set(c.get('scopes', [])) if c else set()
-        needs_upgrade = bool(connected() and not (set(requested_scopes()) <= granted))
-        return {'configured': configured(), 'connected': connected(),
-                'needs_upgrade': needs_upgrade,
-                'services': services_status(),
-                'email': c.get('email', '') if c else '',
-                'can_manage': not bool(auth.get('device_id')),
-                'redirect_uri': redirect_uri() if not auth.get('device_id') else None}
 
     @app.post('/api/v2/google/connect')
     def connect(auth=Depends(owner)):
@@ -373,8 +368,6 @@ def install(app, db, identity, owner, limited):
                                        'verifier': verifier, 'session': pending['session'], 'expires': time.time() + 600})
         db().mutate(claim)
         params = {'client_id': client_id(), 'redirect_uri': redirect_uri(),
-                  'response_type': 'code', 'scope': ' '.join(SCOPES), 'access_type': 'offline',
-        params = {'client_id': os.getenv('GOOGLE_CLIENT_ID'), 'redirect_uri': redirect_uri(),
                   'response_type': 'code', 'scope': ' '.join(requested_scopes()), 'access_type': 'offline',
                   'prompt': 'consent select_account', 'state': state_nonce,
                   'code_challenge': base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('='),

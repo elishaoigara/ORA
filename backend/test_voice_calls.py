@@ -5,7 +5,7 @@ from fastapi import HTTPException
 import requests
 import test_mini as fixtures
 import next_api as api
-from mini.voice import transcribe_note, bounded_audio, speech
+from mini.voice import bounded_audio, speech
 from mini.calls import call_owner, configured
 
 class VoiceCallsTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class VoiceCallsTests(unittest.TestCase):
             'TWILIO_FROM_NUMBER':'+15550000001','ORA_CALL_PHONE_NUMBER':'+15550000002'})
 
     def setup_calls(self):
-        api.store.mutate(lambda s:(s.update(telegram={'chat_id':123,'user_id':123}),s['settings'].update(quiet_start=0,quiet_end=0)))
+        api.store.mutate(lambda s:s['settings'].update(quiet_start=0,quiet_end=0))
 
     def test_call_single_recipient_xml_escape_and_no_duplicate(self):
         self.setup_calls()
@@ -50,12 +50,7 @@ class VoiceCallsTests(unittest.TestCase):
             with self.assertRaises(HTTPException):call_owner(api.store,'daily','Hi',scheduled=True)
             send.assert_not_called()
 
-    def test_voice_download_bounds_and_path_validation(self):
-        note={'file_id':'id','duration':5,'file_size':20}
-        with patch.dict(os.environ,{'GROQ_API_KEY':'fake'}),patch('mini.telegram.bot_call',return_value={'file_path':'../secret'}),patch('mini.voice.requests.get') as fetch:
-            with self.assertRaises(HTTPException):transcribe_note(note)
-            fetch.assert_not_called()
-            with self.assertRaises(HTTPException):transcribe_note(dict(note,duration=181))
+    def test_bounded_audio_rejects_oversized_streams(self):
         response=Mock();response.iter_content.return_value=[b'x'*10,b'y'*10]
         with self.assertRaises(ValueError):bounded_audio(response,15)
 

@@ -278,7 +278,7 @@ class GoogleTests(unittest.TestCase):
         self.assertTrue(google.configured())
 
     def test_check_probe_reports_google_reachability(self):
-        _, state = self.begin()
+        _, state, _ = self.begin()
         token = {'refresh_token': 'private-refresh', 'access_token': 'private-access', 'scope': ' '.join(google.SCOPES)}
         with patch.object(google, 'token_post', return_value=token), patch.object(google.requests, 'get', return_value=Mock(ok=True, json=lambda: {'email': 'owner@example.com'})):
             self.client.get('/api/v2/google/callback', params={'state': state, 'code': 'code'})
@@ -295,7 +295,7 @@ class GoogleTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/v2/google/check', headers={'Authorization': 'phone'}).status_code, 403)
 
     def test_check_reports_disabled_cloud_apis(self):
-        _, state = self.begin()
+        _, state, _ = self.begin()
         token = {'refresh_token': 'private-refresh', 'access_token': 'private-access', 'scope': ' '.join(google.SCOPES)}
         with patch.object(google, 'token_post', return_value=token), patch.object(google.requests, 'get', return_value=Mock(ok=True, json=lambda: {'email': 'owner@example.com'})):
             self.client.get('/api/v2/google/callback', params={'state': state, 'code': 'code'})

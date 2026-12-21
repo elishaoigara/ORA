@@ -9,11 +9,8 @@ Render Free gives one 0.1-CPU instance, so the store is tuned for that budget:
   reads the workspace several times (session lookup, endpoint, snapshot); the
   cache turns that into a single database round trip. Every mutation refreshes
   the cache, so the owner never reads stale data.
-* A tiny key/value table holds the WhatsApp bridge session. Render Free wipes the
-  container filesystem on every sleep, so the linked-device credentials live in
-  the database instead: the bridge reconnects on wake without a new QR pairing.
-  Keeping it out of ``ora_mini_workspace`` means it never reaches a client
-  snapshot, an export, or the read cache.
+* A tiny key/value table sits beside the workspace row for small private values
+  that must never reach a client snapshot, an export, or the read cache.
 """
 import json
 import os

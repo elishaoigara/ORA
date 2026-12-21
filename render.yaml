@@ -1,16 +1,13 @@
-# ORA on Render Free.
+# ORA personal AI core on Render Free.
 #
 # Budget reality (Render Free = 750 instance hours per WORKSPACE per month):
 #   * one always-running web service .......... ~730 h/month (all of it)
-#   * the backend + a WhatsApp sidecar ....... ~1460 h/month (over budget)
 #   * a 30-minute scheduler tick .............. ~360 h/month (half the clock)
 #
-# So this blueprint deploys ONE service, and that service hosts both processes:
-# the Dockerfile builds the Python API and the WhatsApp bridge into one image and
-# the API supervises the bridge (see backend/mini/wa_bridge.py). WhatsApp therefore
-# costs no extra instance hours: it is live whenever ORA is awake, reconnects from
-# the session stored in Postgres after a sleep, and catches up on queued messages
-# on the next wake-up.
+# Phase 1 (Dec 2026) removed the embedded WhatsApp bridge and Telegram bot, so
+# this blueprint deploys ONE Python-only service. Durable state lives in an
+# external Postgres (Supabase free tier via DATABASE_URL, session pooler) —
+# Render's own free Postgres expires after 30 days, so it is not used here.
 #
 # See docs/RENDER_FREE_BUDGET.md before adding services, keep-alive pings or
 # sub-15-minute cron schedules.
@@ -40,42 +37,6 @@ services:
       # Optional Groq credential for voice and image analysis only.
       - key: GROQ_API_KEY
         sync: false
-      - key: TELEGRAM_BOT_TOKEN
-        sync: false
-
-      # ── WhatsApp (embedded bridge) ─────────────────────────────────────────
-      # WA_EMBEDDED=1 starts the bridge as a child of this service. It needs both
-      # secrets below; without them it stays off and no process is started.
-      - key: WA_EMBEDDED
-        value: "1"
-      # Shared secret for the loopback bridge. 12+ characters; the bridge refuses
-      # to boot on the public default.
-      - key: WA_API_SECRET
-        sync: false
-      # Authenticates the bridge's webhooks and its session saves against this API
-      # (X-ORA-Token). 16+ characters.
-      - key: ORA_INTERNAL_TOKEN
-        sync: false
-      # Destination for proactive WhatsApp notifications: phone with country code
-      # or an exact WhatsApp contact name.
-      - key: ORA_WA_NOTIFY_NUMBER
-        sync: false
-      # Optional: your number with country code. WhatsApp then issues an 8-character
-      # pairing code, so a phone can link itself without scanning its own screen.
-      - key: WA_PAIR_NUMBER
-        sync: false
-      # Leave empty to use the embedded bridge. Set it only to point ORA at a
-      # separate sidecar service (whatsapp-sidecar/render.yaml) instead.
-      - key: WA_SIDECAR_URL
-        sync: false
-      - key: WA_SIDECAR_PORT
-        value: "8080"
-      # Caps the in-memory message cache so the bridge fits beside the API in 512 MB.
-      - key: WA_MAX_MESSAGES
-        value: "200"
-      - key: NODE_OPTIONS
-        value: --max-old-space-size=160
-
       - key: CORS_ORIGINS
         sync: false
       - key: ORA_DAILY_AI_REQUESTS
