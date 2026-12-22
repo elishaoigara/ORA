@@ -5,7 +5,7 @@ from fastapi import HTTPException
 import requests
 import test_mini as fixtures
 import next_api as api
-from mini.voice import bounded_audio, speech
+from mini.voice import bounded_audio, speech, styled_input
 from mini.calls import call_owner, configured
 
 class VoiceCallsTests(unittest.TestCase):
@@ -54,6 +54,15 @@ class VoiceCallsTests(unittest.TestCase):
         response=Mock();response.iter_content.return_value=[b'x'*10,b'y'*10]
         with self.assertRaises(ValueError):bounded_audio(response,15)
 
+    def test_styled_input_jarvis_direction_rules(self):
+        self.assertEqual(styled_input('Hello sir.'),'[calm and polite] Hello sir.')
+        self.assertEqual(styled_input('[whisper] Hello.'),'[whisper] Hello.')
+        self.assertEqual(styled_input('Hello.',style=''),'Hello.')
+        self.assertEqual(styled_input('Hello.',style='calm'),'[calm] Hello.')
+        self.assertEqual(styled_input('Hello.',model='canopylabs/orpheus-arabic-saudi'),'Hello.')
+        long_styled=styled_input('x'*250)
+        self.assertEqual(len(long_styled),200);self.assertTrue(long_styled.startswith('[calm and polite]'))
+
     def test_real_wav_to_opus_conversion_with_mock_groq(self):
         import io,wave
         data=io.BytesIO()
@@ -61,10 +70,13 @@ class VoiceCallsTests(unittest.TestCase):
             wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(24000);wav.writeframes(b'\0\0'*2400)
         response=Mock();response.iter_content.return_value=[data.getvalue()]
         response.__enter__=Mock(return_value=response);response.__exit__=Mock(return_value=False)
-        with patch.dict(os.environ,{'GROQ_API_KEY':'fake'}),patch('mini.voice.requests.post',return_value=response) as call:
+        with patch.dict(os.environ,{'GROQ_API_KEY':'fake','GROQ_TTS_VOICE':'daniel','GROQ_TTS_STYLE':'[calm and polite]'}),patch('mini.voice.requests.post',return_value=response) as call:
             result=speech('Hello')
             self.assertTrue(result.startswith(b'OggS'))
-            self.assertEqual(call.call_args.kwargs['json']['response_format'],'wav')
+            payload=call.call_args.kwargs['json']
+            self.assertEqual(payload['response_format'],'wav')
+            self.assertEqual(payload['voice'],'daniel')
+            self.assertEqual(payload['input'],'[calm and polite] Hello')
 
     def test_speech_endpoint_requires_auth_and_returns_audio(self):
         self.assertEqual(self.client.post('/api/v2/speech',json={'text':'Hello'}).status_code,401)
