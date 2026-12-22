@@ -320,7 +320,6 @@ export default function ToolsPage({ onAsk }) {
     <section className="tools-page" aria-busy={loading}>
       <header className="page-heading">
         <div>
-          <span className="eyebrow">ACTIONS WITH CLEAR BOUNDARIES</span>
           <h1>Tools & activity</h1>
           <p>Read tools return information. Write tools prepare an exact proposal for your approval; ORA does not approve it for you.</p>
         </div>
