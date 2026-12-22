@@ -1,6 +1,7 @@
 """Bounded model reasoning with grounded context and reviewable tool proposals."""
 import json
 import os
+import re
 import requests
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -61,17 +62,58 @@ def ai_provider():
         return {'name': name, 'key': os.getenv('GROQ_API_KEY', '').strip(),
                 'model': os.getenv('GROQ_MODEL_PRIMARY', 'llama-3.3-70b-versatile'),
                 'url': 'https://api.groq.com/openai/v1/chat/completions'}
+    if name == 'arena':
+        # OpenAI-compatible gateway. ARENA_BASE_URL may be a base URL
+        # (https://api.arena.ai/v1) or the full chat completions endpoint.
+        base = os.getenv('ARENA_BASE_URL', 'https://api.arena.ai/v1').strip().rstrip('/')
+        url = base if base.endswith('/chat/completions') else base + '/chat/completions'
+        return {'name': name, 'key': os.getenv('ARENA_API_KEY', '').strip(),
+                'model': os.getenv('ARENA_MODEL', '').strip(), 'url': url}
     return {'name': name, 'key': '', 'model': '', 'url': ''}
+
+
+_DSML_INVOKE = re.compile(r'<\|\s*DSML\s*\|\s*>?\s*invoke\s+name="([^"]+)"\s*>(.*?)</\|\s*DSML\s*\|\s*>?\s*invoke\s*>', re.S)
+_DSML_PARAM = re.compile(r'<\|\s*DSML\s*\|\s*>?\s*parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?\s*>(.*?)</\|\s*DSML\s*\|\s*>?\s*parameter\s*>', re.S)
+
+
+def _dsml_calls(content):
+    """Recover tool calls emitted as DeepSeek DSML markup in message content.
+
+    Some DeepSeek-family models (directly or behind a gateway) return calls
+    like ``<｜DSML｜invoke name="use_tool">…`` as plain text instead of the
+    structured ``tool_calls`` field. Without this fallback the markup leaks
+    into chat verbatim and the tool never runs.
+    """
+    if not content or 'DSML' not in content:
+        return []
+    text = content.replace('\uff5c', '|')
+    calls = []
+    for index, match in enumerate(_DSML_INVOKE.finditer(text)):
+        params = {}
+        for pname, is_string, value in _DSML_PARAM.findall(match.group(2)):
+            value = value.strip()
+            if is_string == 'false':
+                try:
+                    value = json.loads(value)
+                except Exception:
+                    pass
+            params[pname] = value
+        calls.append({'id': 'dsml-' + str(index), 'type': 'function',
+                      'function': {'name': match.group(1), 'arguments': json.dumps(params)}})
+    return calls
 
 
 def respond(state, text, execute=None):
     provider = ai_provider()
-    if provider['name'] not in ('deepseek', 'groq'):
-        raise RuntimeError('Set ORA_AI_PROVIDER to deepseek or groq on the backend.')
+    if provider['name'] not in ('deepseek', 'groq', 'arena'):
+        raise RuntimeError('Set ORA_AI_PROVIDER to deepseek, groq or arena on the backend.')
     if not provider['key']:
         raise RuntimeError('AI is not configured. Add ' +
-                           ('DEEPSEEK_API_KEY' if provider['name'] == 'deepseek' else 'GROQ_API_KEY') +
+                           {'deepseek': 'DEEPSEEK_API_KEY', 'groq': 'GROQ_API_KEY',
+                            'arena': 'ARENA_API_KEY'}[provider['name']] +
                            ' to the Render backend.')
+    if provider['name'] == 'arena' and not provider['model']:
+        raise RuntimeError('Set ARENA_MODEL to the model id from your Arena dashboard on the Render backend.')
     messages = [{'role': 'system', 'content': SYSTEM + '\nWorkspace: ' + json.dumps(context(state, text), ensure_ascii=False)}]
     messages += [{'role': m['role'], 'content': m['text'][:1400]} for m in state['messages'][-8:] if m['role'] in ('user','assistant')]
     # The caller has not yet inserted this user turn.
@@ -98,16 +140,23 @@ def respond(state, text, execute=None):
             raise RuntimeError('The '+provider['name']+' account has insufficient API balance.')
         if not response.ok:raise RuntimeError('ORA’s AI provider is busy or unavailable. Check Tools & activity for any actions already prepared.')
         message=response.json()['choices'][0]['message']
-        calls=message.get('tool_calls',[])
-        if not calls:return message.get('content') or 'Open Tools & activity to review the results.',proposals
-        messages.append({k:message[k] for k in ('role','content','tool_calls') if k in message})
+        calls=message.get('tool_calls') or _dsml_calls(message.get('content'))
+        if not calls:
+            content=message.get('content') or 'Open Tools & activity to review the results.'
+            if 'DSML' in content:content='Open Tools & activity to review the results.'
+            return content,proposals
+        if message.get('tool_calls'):
+            messages.append({k:message[k] for k in ('role','content','tool_calls') if k in message})
+        else:
+            messages.append({'role':'assistant','content':None,'tool_calls':calls})
         for index,call in enumerate(calls):
             result={'error':'Tool budget reached for this turn.'}
             if index<2:
                 try:
                     args=json.loads(call['function']['arguments']);name=call['function']['name']
                     if name=='use_tool' and execute:
-                        result=execute(args['name'],json.loads(args['arguments']),str(turn)+'-'+str(index))
+                        inner=args['arguments']
+                        result=execute(args['name'],inner if isinstance(inner,dict) else json.loads(inner),str(turn)+'-'+str(index))
                     elif name in ('propose_task','propose_memory','propose_message'):
                         proposals.append({'kind':name.removeprefix('propose_'),'payload':args});result={'status':'awaiting_approval'}
                 except Exception as exc:

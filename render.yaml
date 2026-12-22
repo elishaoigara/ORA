@@ -34,6 +34,13 @@ services:
         sync: false
       - key: DEEPSEEK_MODEL
         value: deepseek-flash
+      # Optional Arena chat provider: set ORA_AI_PROVIDER=arena to use it.
+      - key: ARENA_API_KEY
+        sync: false
+      - key: ARENA_MODEL
+        sync: false
+      - key: ARENA_BASE_URL
+        sync: false
       # Optional Groq credential for voice and image analysis only.
       - key: GROQ_API_KEY
         sync: false
