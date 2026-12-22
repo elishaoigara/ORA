@@ -822,7 +822,7 @@ export default function App() {
   };
 
   const taskRow = (item) => (
-    <div className={`task-row ${item.done ? "done" : ""}`} key={item.id}>
+    <div className={`task-row p${item.priority || 2} ${item.done ? "done" : ""}`} key={item.id}>
       <button
         className="task-check"
         type="button"
@@ -1383,15 +1383,22 @@ export default function App() {
           )}
           {page === "plan" && (
             <>
-              <header className="page-heading">
-                <div>
-                  <span className="eyebrow">A PLAN THAT CAN CHANGE</span>
-                  <h1>My plan</h1>
-                  <p className="muted">Capture a task, give it a time if useful, and keep the next step visible.</p>
-                </div>
+              <header className="plan-heading">
+                <h1>My plan</h1>
+                <p className="plan-sub">
+                  Capture a task, give it a time if useful, and keep the next step visible.
+                  {data && (
+                    <span className="plan-counts">
+                      <span className="chat-sub-sep" aria-hidden="true">·</span>
+                      {pending.length} active
+                      <span className="chat-sub-sep" aria-hidden="true">·</span>
+                      {tasks.filter((item) => item.done).length} completed
+                    </span>
+                  )}
+                </p>
               </header>
               <form
-                className="task-form panel"
+                className="task-form sheet"
                 aria-busy={busy}
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -1407,26 +1414,29 @@ export default function App() {
                   });
                 }}
               >
-                <label>
-                  Task
+                <label className="sheet-field sheet-task">
+                  <span className="sheet-label">Task</span>
                   <input value={task} maxLength={240} onChange={(event) => setTask(event.target.value)} placeholder="What is one useful next step?" required />
                 </label>
-                <label>
-                  Reminder time <span className="muted">(optional)</span>
-                  <input type="datetime-local" value={when} onChange={(event) => setWhen(event.target.value)} />
-                </label>
-                <label>
-                  Priority
-                  <select value={taskPriority} onChange={(event) => setTaskPriority(Number(event.target.value))}>
-                    <option value={1}>High</option>
-                    <option value={2}>Normal</option>
-                    <option value={3}>Low</option>
-                  </select>
-                </label>
-                <button disabled={busy} className="button primary" type="submit">
-                  <Icon name="plus" /> Add task
-                </button>
-                <small className="task-form-note">A web reminder is saved with the task. Your paired Android needs to sync before it can schedule a local phone reminder.</small>
+                <div className="sheet-row">
+                  <label className="sheet-field">
+                    <span className="sheet-label">Reminder <span className="muted">(optional)</span></span>
+                    <input type="datetime-local" value={when} onChange={(event) => setWhen(event.target.value)} />
+                  </label>
+                  <label className="sheet-field sheet-priority">
+                    <span className="sheet-label">Priority</span>
+                    <select value={taskPriority} onChange={(event) => setTaskPriority(Number(event.target.value))}>
+                      <option value={1}>High</option>
+                      <option value={2}>Normal</option>
+                      <option value={3}>Low</option>
+                    </select>
+                  </label>
+                  <span className="composer-spacer" />
+                  <button disabled={busy} className="button primary sheet-add" type="submit">
+                    <Icon name="plus" /> Add task
+                  </button>
+                </div>
+                <small className="composer-note">A web reminder is saved with the task · a paired Android schedules a phone reminder after sync.</small>
               </form>
               <div className="task-filters" role="group" aria-label="Filter tasks">
                 {[
@@ -1437,7 +1447,7 @@ export default function App() {
                   <button key={filter} type="button" aria-pressed={taskFilter === filter} onClick={() => setTaskFilter(filter)}>{label}</button>
                 ))}
               </div>
-              <div className="panel task-list" aria-busy={!data}>
+              <div className="task-list reading" aria-busy={!data}>
                 {!data ? (
                   <Empty>Loading your plan…</Empty>
                 ) : tasks.filter((item) => taskFilter === "all" || (taskFilter === "completed" ? item.done : !item.done)).length ? (
@@ -1451,9 +1461,13 @@ export default function App() {
                     })
                     .map(taskRow)
                 ) : (
-                  <div>
-                    <Empty>{taskFilter === "completed" ? "No completed tasks yet. Completed tasks will appear here." : taskFilter === "all" ? "Your plan is empty. Add a first small step above." : "No active tasks. You can add one above or review completed tasks."}</Empty>
-                    {taskFilter === "active" && <div className="button-row"><button className="button secondary" type="button" onClick={() => setTaskFilter("completed")}>View completed tasks</button></div>}
+                  <div className="plan-empty">
+                    <Icon name="spark" size={26} />
+                    <h2>{taskFilter === "completed" ? "No completed tasks yet" : taskFilter === "all" ? "Your plan is empty" : "No active tasks"}</h2>
+                    <p>{taskFilter === "completed" ? "Completed tasks will appear here." : taskFilter === "all" ? "Add a first small step above." : "You can add one above, or review completed tasks."}</p>
+                    {taskFilter === "active" && (
+                      <button className="button secondary" type="button" onClick={() => setTaskFilter("completed")}>View completed tasks</button>
+                    )}
                   </div>
                 )}
               </div>
