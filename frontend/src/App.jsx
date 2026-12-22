@@ -299,6 +299,11 @@ function ChatMessage({ message, onSpeak }) {
           {tech}
         </div>
         {time && <div className="user-meta">You · {time}</div>}
+        <div className="msg-actions user-actions">
+          <button type="button" onClick={copy}>
+            {copied ? "Copied ✓" : "Copy"}
+          </button>
+        </div>
       </article>
     );
   }

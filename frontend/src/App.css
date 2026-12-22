@@ -598,10 +598,13 @@ button.tool-history:hover { border-color: rgba(165, 180, 252, 0.55); background:
 .msg-actions { display: flex; gap: 6px; margin-top: 9px; padding-left: 18px; }
 .msg-actions button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 13px; border: 1px solid var(--color-border-subtle); border-radius: var(--radius-pill); background: var(--color-surface); color: var(--color-text-secondary); font-size: 0.78rem; }
 .msg-actions button:hover { border-color: rgba(165, 180, 252, 0.55); color: var(--color-brand-strong); }
+.msg-actions.user-actions { padding-left: 0; }
 @media (hover: hover) {
   .msg-actions { opacity: 0; transition: opacity 0.15s ease; }
   .message.assistant:hover .msg-actions,
-  .message.assistant:focus-within .msg-actions { opacity: 1; }
+  .message.assistant:focus-within .msg-actions,
+  .message.user:hover .msg-actions,
+  .message.user:focus-within .msg-actions { opacity: 1; }
 }
 
 .chat-welcome { max-width: 540px; margin: 40px auto; color: var(--color-text-secondary); text-align: center; }
