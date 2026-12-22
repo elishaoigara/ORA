@@ -235,6 +235,96 @@ const SLOW_MS = 3 * 60 * 1000;
 const IDLE_STOP_MS = 10 * 60 * 1000;
 const MAX_BACKOFF_MS = 4 * 60 * 1000;
 
+function dsmlToolName(text) {
+  const named = text.match(/parameter\s+name="name"[^>]*>([^<]+)</)?.[1]?.trim();
+  if (named) return named;
+  return text.match(/invoke\s+name="([^"]+)"/)?.[1] || "tool";
+}
+
+// One conversation entry in the "Reading room" chat design: user messages are
+// quiet right-aligned cards; ORA replies are ruled document sections. Very
+// long messages clamp with a fade + expand control, and any raw DSML tool
+// markup (e.g. stored before the backend fallback existed) collapses into a
+// technical card instead of flooding the page.
+function ChatMessage({ message, onSpeak }) {
+  const [expanded, setExpanded] = useState(false);
+  const [rawOpen, setRawOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const text = message.text || "";
+  const time =
+    message.created_at && !Number.isNaN(Date.parse(message.created_at))
+      ? new Date(message.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : "";
+  const isDsml = text.includes("DSML");
+  const onlyMarkup = isDsml && /^\s*<\s*[｜|]/.test(text);
+  const long = text.length > 900 || text.split("\n").length > 16;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+    }
+  };
+  const body = (
+    <>
+      <div className={`long-wrap ${long && !expanded ? "clamped" : ""}`}>
+        <ReactMarkdown>{text}</ReactMarkdown>
+      </div>
+      {long && (
+        <button type="button" className="show-more" onClick={() => setExpanded((value) => !value)}>
+          {expanded ? "Show less" : "Show full message"}
+        </button>
+      )}
+    </>
+  );
+  const tech = isDsml && (
+    <div className="tech-card">
+      <div className="tech-main">
+        <div className="tech-title">⚙ Tool call · {dsmlToolName(text)}</div>
+        <div className="tech-sub">Raw model markup{onlyMarkup ? " — this reply never executed" : ""}</div>
+      </div>
+      <button type="button" className="tech-toggle" onClick={() => setRawOpen((value) => !value)}>
+        {rawOpen ? "Hide" : "Details"}
+      </button>
+      {rawOpen && <pre className="tech-raw">{text}</pre>}
+    </div>
+  );
+  if (message.role === "user") {
+    return (
+      <article className="message user">
+        <div className="user-card">
+          {body}
+          {tech}
+        </div>
+        {time && <div className="user-meta">You · {time}</div>}
+      </article>
+    );
+  }
+  return (
+    <article className="message assistant">
+      <div className="sect-head">
+        <span className="sect-who">ORA</span>
+        {time && <span className="sect-when">{time}</span>}
+        <span className="sect-rule" aria-hidden="true" />
+      </div>
+      <div className="sect-body">
+        {onlyMarkup ? null : body}
+        {tech}
+      </div>
+      <div className="msg-actions">
+        <button type="button" onClick={() => onSpeak(text)} aria-label="Read this ORA response aloud">
+          <Icon name="sound" size={14} /> Read aloud
+        </button>
+        <button type="button" onClick={copy}>
+          {copied ? "Copied ✓" : "Copy"}
+        </button>
+      </div>
+    </article>
+  );
+}
+
 export default function App() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -270,6 +360,7 @@ export default function App() {
   const [readiness, setReadiness] = useState(null);
   const [readinessError, setReadinessError] = useState("");
   const [readinessLoading, setReadinessLoading] = useState(false);
+  const [googleConnected, setGoogleConnected] = useState(null);
   const [shareStatus, setShareStatus] = useState("");
   const [voices, setVoices] = useState([]);
   const [voice, setVoice] = useState(saved("voice", ""));
@@ -366,6 +457,12 @@ export default function App() {
     setReadinessLoading(true);
     try {
       setReadiness(await api("/readiness"));
+      try {
+        const google = await api("/google/status");
+        setGoogleConnected(Boolean(google?.connected));
+      } catch {
+        setGoogleConnected(null);
+      }
     } catch (e) {
       setReadiness(null);
       setReadinessError(e.message);
@@ -485,7 +582,7 @@ export default function App() {
     };
   }, [authenticated, sync]);
   useEffect(() => {
-    if (authenticated && page === "connections") {
+    if (authenticated && (page === "connections" || page === "chat")) {
       refreshReadiness();
     }
   }, [authenticated, page, refreshReadiness]);
@@ -1144,11 +1241,15 @@ export default function App() {
           )}
           {page === "chat" && (
             <>
-              <div className="chat-heading">
-                <Orb small />
-                <div>
+              <div className="chat-heading reading">
+                <div className="chat-title-block">
                   <h1>Talk to ORA</h1>
-                  <p className="muted">A private conversation you can return to.</p>
+                  <p className="chat-sub">
+                    A private conversation you can return to
+                    <span className="chat-sub-sep" aria-hidden="true">·</span>
+                    <span className={`sync-dot${status === "up-to-date" ? "" : " busy"}`} aria-hidden="true" />
+                    <span>{statusText}</span>
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -1159,8 +1260,12 @@ export default function App() {
                   <Icon name="sound" />
                 </button>
               </div>
-              <p className={`chat-status ${chatStatus.includes("not confirmed") ? "error" : ""}`} role="status" aria-live="polite">{chatStatus}</p>
-              {voiceStatus && <p className="chat-status" role="status" aria-live="polite">{voiceStatus}</p>}
+              {chatStatus && (
+                <p className={`chat-status ${chatStatus.includes("not confirmed") ? "error" : ""}`} role="status" aria-live="polite">{chatStatus}</p>
+              )}
+              {voiceStatus && (
+                <p className="chat-status" role="status" aria-live="polite">{voiceStatus}</p>
+              )}
               <div
                 className="conversation"
                 ref={conversation}
@@ -1184,23 +1289,13 @@ export default function App() {
                   </div>
                 )}
                 {(data?.messages || []).filter((message) => !message.project_id).map((message) => (
-                  <article key={message.id} className={`message ${message.role}`}>
-                    <span className="message-label">{message.role === "user" ? "You" : "ORA"}</span>
-                    <div className="message-body">
-                      <ReactMarkdown>{message.text}</ReactMarkdown>
-                      {message.role === "assistant" && (
-                        <button type="button" className="read-button" aria-label="Read this ORA response aloud" onClick={() => speak(message.text)}>
-                          <Icon name="sound" size={17} />
-                        </button>
-                      )}
-                    </div>
-                  </article>
+                  <ChatMessage key={message.id} message={message} onSpeak={speak} />
                 ))}
                 {pendingChat && (
-                  <article className="message user">
-                    <span className="message-label">Unconfirmed draft · not sent</span>
-                    <div className="message-body">
-                      {pendingChat.text}
+                  <article className="message user pending">
+                    <div className="pending-label">Unconfirmed draft · not sent</div>
+                    <div className="user-card pending-card">
+                      <ReactMarkdown>{pendingChat.text}</ReactMarkdown>
                       {!busy && (
                         <div className="button-row">
                           <button type="button" className="button secondary" onClick={() => send(pendingChat.text)}>Retry the same message</button>
@@ -1216,7 +1311,12 @@ export default function App() {
                     </div>
                   </article>
                 )}
-                {busy && <div className="thinking">ORA is preparing a reply…</div>}
+                {busy && (
+                  <div className="thinking" role="status">
+                    <span className="tdots" aria-hidden="true"><span /><span /><span /></span>
+                    ORA is preparing a reply…
+                  </div>
+                )}
                 <div ref={bottom} aria-hidden="true" />
               </div>
               <form
@@ -1229,9 +1329,14 @@ export default function App() {
                 <textarea
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
-                  placeholder="Tell ORA what’s on your mind…"
+                  onInput={(event) => {
+                    const element = event.currentTarget;
+                    element.style.height = "auto";
+                    element.style.height = `${Math.min(element.scrollHeight, 170)}px`;
+                  }}
+                  placeholder="Write to ORA…"
                   aria-label="Message ORA"
-                  rows={2}
+                  rows={1}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !event.shiftKey) {
                       event.preventDefault();
@@ -1240,8 +1345,19 @@ export default function App() {
                   }}
                 />
                 <div className="composer-bottom">
-                  <span>Draft stays in this browser until sent.</span>
-                  <div>
+                  {googleConnected !== null && (
+                    <button
+                      type="button"
+                      className={`ctx-chip${googleConnected ? "" : " off"}`}
+                      onClick={() => navigate(NAV_BY_ID.connections.path)}
+                      title={googleConnected ? "Google Workspace connected — open Connections" : "Connect Google Workspace in Connections"}
+                    >
+                      {googleConnected ? "● Google connected" : "○ Connect Google"}
+                    </button>
+                  )}
+                  <span className="composer-keys">Enter ↵ to send · Shift+Enter new line</span>
+                  <span className="composer-spacer" />
+                  <div className="composer-actions">
                     <button
                       type="button"
                       className={`icon-button ${recording ? "recording" : ""}`}
@@ -1252,12 +1368,12 @@ export default function App() {
                       <Icon name="mic" />
                     </button>
                     <button type="submit" className="send-button" disabled={busy || !draft.trim()} aria-label="Send message">
-                      <Icon name="arrow" />
+                      <span>Send</span><Icon name="arrow" />
                     </button>
                   </div>
                 </div>
+                <small className="composer-note">Draft stays in this browser until sent · Voice transcripts are editable drafts, never sent automatically.</small>
               </form>
-              <small className="composer-hint">Enter to send · Shift+Enter for a new line · Voice transcripts are editable drafts, never sent automatically.</small>
             </>
           )}
           {page === "plan" && (
