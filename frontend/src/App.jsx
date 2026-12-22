@@ -1184,7 +1184,11 @@ export default function App() {
                 ) : actions.length > 0 ? (
                   <div className="approval-grid">{approvalCards}</div>
                 ) : (
-                  <div className="panel"><Empty>No ORA proposals need a decision right now.</Empty></div>
+                  <div className="plan-empty compact">
+                    <Icon name="spark" size={24} />
+                    <h2>Nothing needs your review</h2>
+                    <p>No ORA proposals need a decision right now.</p>
+                  </div>
                 )}
                 {pendingToolRuns.length > 0 && (
                   <div className="panel tool-history">
@@ -1199,7 +1203,7 @@ export default function App() {
                   <h2 id="next-tasks-heading">Next tasks</h2>
                   <button className="text-button" type="button" onClick={() => setPage("plan")}>View plan</button>
                 </div>
-                <div className="panel task-list">
+                <div className="task-list reading">
                   {!data ? (
                     <Empty>Loading your plan…</Empty>
                   ) : pending.length ? (
@@ -1212,9 +1216,11 @@ export default function App() {
                       .slice(0, 4)
                       .map(taskRow)
                   ) : (
-                    <div>
-                      <Empty>No active tasks yet. Add one small next step to your plan.</Empty>
-                      <div className="button-row"><button className="button secondary" type="button" onClick={() => setPage("plan")}>Add a task</button></div>
+                    <div className="plan-empty compact">
+                      <Icon name="spark" size={24} />
+                      <h2>No active tasks yet</h2>
+                      <p>Add one small next step to your plan.</p>
+                      <button className="button secondary" type="button" onClick={() => setPage("plan")}>Add a task</button>
                     </div>
                   )}
                 </div>
@@ -1475,12 +1481,19 @@ export default function App() {
           )}
           {page === "memory" && (
             <>
-              <header className="page-heading">
-                <div>
-                  <span className="eyebrow">YOUR CONTEXT, YOUR CHOICE</span>
-                  <h1>Memory</h1>
-                  <p className="muted">Memories are personal facts you ask ORA to keep. Source documents are files you choose to ground answers.</p>
-                </div>
+              <header className="plan-heading memory-heading">
+                <h1>Memory</h1>
+                <p className="plan-sub">
+                  Memories are personal facts you ask ORA to keep. Source documents are files you choose to ground answers.
+                  {data && (
+                    <span className="plan-counts">
+                      <span className="chat-sub-sep" aria-hidden="true">·</span>
+                      {data.memories?.length || 0} memories
+                      <span className="chat-sub-sep" aria-hidden="true">·</span>
+                      {data.documents?.length || 0} documents
+                    </span>
+                  )}
+                </p>
               </header>
               <div className="memory-tabs" role="group" aria-label="Choose a memory collection">
                 <button type="button" aria-pressed={memoryView === "memories"} onClick={() => setMemoryView("memories")}>Memories</button>
@@ -1488,45 +1501,67 @@ export default function App() {
               </div>
               {memoryView === "memories" ? (
                 <section aria-labelledby="memories-heading">
-                  <h2 id="memories-heading">Confirmed memories</h2>
-                  <p className="muted">Save a useful, stable fact you explicitly want ORA to remember. You can forget it later.</p>
-                  <form className="panel memory-form" aria-busy={busy} onSubmit={(event) => {
+                  <h2 className="sect-head memory-sect-head" id="memories-heading">
+                    <span className="sect-who">Confirmed memories</span>
+                    <span className="sect-rule" aria-hidden="true" />
+                  </h2>
+                  <p className="muted memory-intro">Save a useful, stable fact you explicitly want ORA to remember. You can forget it later.</p>
+                  <form className="memory-form sheet" aria-busy={busy} onSubmit={(event) => {
                     event.preventDefault();
                     run(async () => {
                       await change("memory.save", { text: memory.trim() });
                       setMemory("");
                     });
                   }}>
-                    <label>
-                      What should ORA remember?
-                      <textarea rows={3} maxLength={1000} value={memory} onChange={(event) => setMemory(event.target.value)} placeholder="A preference, ongoing focus, or stable detail you want ORA to retain…" required />
-                      <small>{memory.length}/1000 characters</small>
+                    <label className="sheet-field">
+                      <span className="sheet-label">What should ORA remember?</span>
+                      <textarea
+                        rows={1}
+                        maxLength={1000}
+                        value={memory}
+                        onChange={(event) => setMemory(event.target.value)}
+                        onInput={(event) => {
+                          const element = event.currentTarget;
+                          element.style.height = "auto";
+                          element.style.height = `${Math.min(element.scrollHeight, 170)}px`;
+                        }}
+                        placeholder="A preference, ongoing focus, or stable detail you want ORA to retain…"
+                        required
+                      />
+                      <span className="sheet-row memory-form-row">
+                        <small>{memory.length}/1000 characters</small>
+                        <span className="composer-spacer" />
+                        <button disabled={busy || !memory.trim()} className="button primary sheet-add" type="submit">Remember this <Icon name="plus" /></button>
+                      </span>
                     </label>
-                    <button disabled={busy || !memory.trim()} className="button primary" type="submit">Remember this <Icon name="plus" /></button>
                   </form>
                   {!data ? (
-                    <div className="panel"><Empty>Loading confirmed memories…</Empty></div>
+                    <div className="memory-list reading"><Empty>Loading confirmed memories…</Empty></div>
                   ) : data.memories?.length ? (
-                    <div className="memory-grid">
+                    <div className="memory-list reading">
                       {data.memories.map((item) => (
-                        <article className="panel memory-card" key={item.id}>
-                          <Icon name="brain" />
+                        <article className="memory-row" key={item.id}>
+                          <span className="memory-ico" aria-hidden="true"><Icon name="brain" size={16} /></span>
                           <p>{item.text}</p>
-                          <button className="button quiet" type="button" disabled={busy} onClick={() => {
+                          <button className="button quiet forget-btn" type="button" disabled={busy} onClick={() => {
                             if (window.confirm(`Forget this memory: “${item.text.slice(0, 140)}${item.text.length > 140 ? "…" : ""}”? This removes it from ORA’s active memory after sync. Historical messages, operation receipts, and provider backups may still contain it.`)) {
                               run(() => change("memory.delete", { id: item.id }));
                             }
-                          }}>Forget memory</button>
+                          }}>Forget</button>
                         </article>
                       ))}
                     </div>
                   ) : (
-                    <div className="panel"><Empty>No confirmed memories yet. Save only what you want ORA to retain.</Empty></div>
+                    <div className="plan-empty compact">
+                      <Icon name="brain" size={24} />
+                      <h2>No confirmed memories yet</h2>
+                      <p>Save only what you want ORA to retain.</p>
+                    </div>
                   )}
                 </section>
               ) : (
                 <section aria-labelledby="documents-heading">
-                  <div className="section-heading">
+                  <div className="section-heading memory-docs-head">
                     <div>
                       <h2 id="documents-heading">Knowledge documents</h2>
                       <p className="muted">Choose files one at a time. ORA does not scan your device or folders.</p>
@@ -1546,7 +1581,7 @@ export default function App() {
                       />
                     </label>
                   </div>
-                  <p className="muted">Supported: readable PDF, UTF-8 TXT, and Markdown (MD), up to 2 MB. PDFs must contain extractable text; scanned PDFs need OCR first. ORA stores extracted text for answer context, not a copy of the original file.</p>
+                  <p className="muted memory-docs-note">Supported: readable PDF, UTF-8 TXT, and Markdown (MD), up to 2 MB. PDFs must contain extractable text; scanned PDFs need OCR first. ORA stores extracted text for answer context, not a copy of the original file.</p>
                   {uploadFile && (
                     <div className="file-status">
                       <div>
@@ -1558,23 +1593,27 @@ export default function App() {
                     </div>
                   )}
                   {!data ? (
-                    <div className="panel"><Empty>Loading your knowledge documents…</Empty></div>
+                    <div className="memory-list reading"><Empty>Loading your knowledge documents…</Empty></div>
                   ) : data.documents?.length ? (
-                    <div className="document-list">
+                    <div className="document-list reading">
                       {data.documents.map((item) => (
                         <article className="document" key={item.id}>
-                          <Icon name="folder" />
+                          <span className="memory-ico" aria-hidden="true"><Icon name="folder" size={16} /></span>
                           <div><strong>{item.name}</strong><small>Used as answer context · uploaded <time dateTime={item.created_at}>{dateLabel(item.created_at, data?.settings?.timezone)}</time></small></div>
-                          <button className="button destructive" type="button" disabled={busy} onClick={() => {
+                          <button className="button destructive doc-delete-btn" type="button" disabled={busy} onClick={() => {
                             if (window.confirm(`Delete “${item.name}” from ORA’s active knowledge? This removes the extracted text from active context on web and phone after sync. It does not delete your original file or erase historical messages, receipts, or provider backups.`)) {
                               run(() => change("document.delete", { id: item.id }));
                             }
-                          }}>Delete document</button>
+                          }}>Delete</button>
                         </article>
                       ))}
                     </div>
                   ) : (
-                    <div className="panel"><Empty>No source documents yet. Choose one readable file to ground ORA’s answers.</Empty></div>
+                    <div className="plan-empty compact">
+                      <Icon name="folder" size={24} />
+                      <h2>No source documents yet</h2>
+                      <p>Choose one readable file to ground ORA’s answers.</p>
+                    </div>
                   )}
                 </section>
               )}
@@ -1584,7 +1623,6 @@ export default function App() {
             <>
               <header className="page-heading">
                 <div>
-                  <span className="eyebrow">YOUR ACCESS, YOUR CHOICES</span>
                   <h1>Connections</h1>
                   <p className="muted">Manage this browser, connected services, your phone, voice, and workspace preferences.</p>
                 </div>

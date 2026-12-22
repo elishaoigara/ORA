@@ -118,7 +118,6 @@ export default function WorkPage() {
   return (
     <section className="ora-work" aria-busy={loading}>
       <header>
-        <p className="eyebrow">YOUR WORK, REMEMBERED</p>
         <h1>Projects & desktop</h1>
         <p>
           Pick up where you left off. Keep decisions, evidence and next steps
