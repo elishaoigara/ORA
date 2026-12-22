@@ -1,5 +1,4 @@
 """At most three read-only steps per routine, triggered by the existing external tick."""
-import json
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo

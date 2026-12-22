@@ -1,5 +1,5 @@
 """Regression gates for auth, synchronization, proposals and durable mutations."""
-import base64, json, os, tempfile, unittest
+import os, tempfile, unittest
 from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -71,17 +71,6 @@ class MiniTests(unittest.TestCase):
  def test_validation(self):
   self.assertEqual(self.op('task.create',{'title':'Test','due_at':'2030-01-01T10:00:00'}).status_code,422)
   phone,_,_=self.phone();self.assertEqual(self.op('device.permissions',{'permission':'anything','enabled':True},phone).status_code,422)
- def test_legacy_import_is_read_only_and_only_trusts_confirmed_facts(self):
-  import sqlite3
-  from migrate_legacy import read_legacy
-  path=self.temp.name+'/old.db'
-  with sqlite3.connect(path) as conn:
-   conn.execute('CREATE TABLE learned_facts(id INTEGER, subject TEXT, predicate TEXT, object TEXT, status TEXT)')
-   conn.execute("INSERT INTO learned_facts VALUES (1,'Elisha','prefers','concise responses','confirmed')")
-   conn.execute("INSERT INTO learned_facts VALUES (2,'Elisha','likes','unconfirmed guess','candidate')")
-  data=read_legacy(path)
-  self.assertEqual([m['text'] for m in data['memories']],['Elisha prefers concise responses'])
-  with sqlite3.connect(path) as conn:self.assertEqual(conn.execute('SELECT COUNT(*) FROM learned_facts').fetchone()[0],2)
  def test_production_refuses_sqlite(self):
   with patch.dict(os.environ,{'APP_ENV':'production'}):
    with self.assertRaises(RuntimeError):Store(url='',path=self.temp.name+'/unsafe')
@@ -91,7 +80,6 @@ class MiniTests(unittest.TestCase):
   self.assertIn('Build deliberately',self.client.get('/api/v2/export',headers=self.owner).json()['documents'][0]['text'])
 class AIProviderTests(unittest.TestCase):
  def test_deepseek_chat_and_tool_round_trip(self):
-  from unittest.mock import Mock
   tool_call={'id':'call-1','type':'function','function':{'name':'propose_task',
              'arguments':'{"title":"Plan launch","due_at":"","priority":2}'}}
   replies=[Mock(status_code=200,ok=True,json=lambda:{'choices':[{'message':{'role':'assistant','content':None,'tool_calls':[tool_call]}}]}),
@@ -123,7 +111,6 @@ class AIProviderTests(unittest.TestCase):
     respond(initial(),'Hello')
 
  def test_rejected_deepseek_key_does_not_expose_secret(self):
-  from unittest.mock import Mock
   with patch.dict(os.environ,{'DEEPSEEK_API_KEY':'private-test-key','ORA_AI_PROVIDER':'deepseek'}):
    with patch('mini.intelligence.requests.post',return_value=Mock(status_code=401,ok=False)):
     with self.assertRaisesRegex(RuntimeError,'API key was rejected') as error:

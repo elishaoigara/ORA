@@ -141,7 +141,6 @@ def _docx(record):
 
 
 def _pdf(record):
-    from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
     output = io.BytesIO()

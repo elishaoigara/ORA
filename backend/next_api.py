@@ -3,7 +3,6 @@ import asyncio
 import hashlib
 import hmac
 import io
-import json
 import logging
 import os
 import secrets
@@ -272,7 +271,7 @@ def health():
 @app.get('/api/v2/readiness')
 def readiness(auth=Depends(identity)):
     state = db().read()
-    return {'ai_configured': bool(os.getenv('DEEPSEEK_API_KEY')),
+    return {'ai_configured': bool(ai_provider()['key']),
             'scheduler_configured': len(os.getenv('ORA_CRON_TOKEN', '')) >= 32,
             'scheduler_last_started_at': state.get('scheduler_at'),
             'scheduler_last_completed_at': state.get('scheduler_completed_at'),
@@ -607,7 +606,6 @@ def phone_event(payload: PhoneEvent, auth=Depends(identity)):
         device = next(d for d in state['devices'] if d['id'] == auth['device_id'])
         if device['paused'] or not device['permissions'].get(payload.kind):
             raise HTTPException(403, 'This phone source is paused or disabled.')
-        import re
         text = re.sub(r'\b\d{4,10}\b', '[code]', payload.text) if payload.kind == 'notifications' else payload.text
         state['events'] = [e for e in state['events'] if e['expires_at'] > now()][-59:]
         state['events'].append({'id': payload.request_id, 'device_id': device['id'], 'kind': payload.kind, 'text': text,
