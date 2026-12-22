@@ -22,10 +22,10 @@ next calendar month**. Unused hours do not roll over.
 
 > **The tick interval is a product decision, not just a cost knob.**
 > `.github/workflows/companion-tick.yml` currently schedules
-> `cron: '17,47 * * * *'`. Every tick wakes the service, so it is also the
-> WhatsApp catch-up interval: 30 minutes means WhatsApp is reachable (and catches
-> up) twice an hour, for ~360 h/month; `cron: '47 4,10,16 * * *'` costs ~22 h but
-> only catches up three times a day. Both fit the budget — pick the one you want.
+> `cron: '17,47 * * * *'`. Every tick wakes the service to run the bounded
+> companion check (weather, alert expiry, daily briefing): 30 minutes costs
+> ~360 h/month; `cron: '47 4,10,16 * * *'` costs ~22 h but checks only three
+> times a day. Both fit the budget — pick the one you want.
 > The workflow file can only be edited with a token that has the `workflow` scope.
 
 ## The budget before this cleanup
@@ -33,7 +33,7 @@ next calendar month**. Unused hours do not roll over.
 | Behaviour | Monthly cost |
 | --- | --- |
 | GitHub Actions tick every 30 minutes (48 wakes/day) | 48 × 15 min ≈ **360 h** |
-| Second free web service (WhatsApp sidecar) held connected | ≈ **730 h** |
+| Second free web service held connected (e.g. a chat bridge) | ≈ **730 h** |
 | User traffic | whatever is left |
 | **Total before a single user request** | **≈ 1,090 h vs a 750 h budget** |
 
@@ -42,46 +42,38 @@ Two habits caused almost all of it:
 1. **A 30-minute cron.** Render sleeps 15 minutes after the last request, so a
    tick every 30 minutes keeps the service awake half the time. A cron does not
    cost "one request"; it costs a *wake window*.
-2. **A second free service.** The WhatsApp sidecar must hold a connection to
-   WhatsApp to be useful, which means it never gets to sleep. Two free services
-   cannot both fit in 750 hours, no matter how efficient the code is.
+2. **A second free service.** A bridge/sidecar service must hold its upstream
+   connection to be useful, which means it never gets to sleep. Two free
+   services cannot both fit in 750 hours, no matter how efficient the code is.
 
 ## The budget after this cleanup
 
-The second service is gone: the WhatsApp bridge now runs inside the backend's
-container (`backend/mini/wa_bridge.py`, built by the root `Dockerfile`), so the
-workspace pays for one service no matter how many processes it hosts.
+The second service is gone (Phase 1 also removed the WhatsApp bridge and
+Telegram bot entirely): one Python service (`Dockerfile`, `render.yaml`) is the
+whole backend, so the workspace pays for exactly one service.
 
 | Behaviour | Monthly cost |
 | --- | --- |
-| One free web service (API + embedded WhatsApp bridge) | no background cost while asleep |
-| Tick every 30 min — WhatsApp catch-up twice an hour | 48 × 15 min ≈ **360 h** |
-| …or tick three times a day — WhatsApp catches up 3×/day | ≈ **22 h** |
+| One free web service (API) | no background cost while asleep |
+| Tick every 30 min — companion check twice an hour | 48 × 15 min ≈ **360 h** |
+| …or tick three times a day | ≈ **22 h** |
 | Typical owner usage (a few sessions a day) | ~20–60 h |
 | **Expected total** | **~420 h at the 30-minute cadence, ~80 h otherwise, of 750** |
 
-Both columns fit. The 30-minute option buys WhatsApp responsiveness; the 3×/day
-option buys headroom. What does *not* fit is a second always-on service — that was
-the 730 h line in the table above, and no amount of tuning removes it.
+Both columns fit. The 30-minute option buys fresher weather/alert checks; the
+3×/day option buys headroom. What does *not* fit is a second always-on service —
+that was the 730 h line in the table above, and no amount of tuning removes it.
 
 ## What changed in the code
 
-- **One container** (`Dockerfile`, `render.yaml`): the Python API and the Node
-  WhatsApp bridge are built into a single image and deployed as one Docker web
-  service. `backend/mini/wa_bridge.py` supervises the bridge, restarts it if it
-  dies, and shuts it down cleanly. A separate sidecar is still possible
-  (`whatsapp-sidecar/render.yaml`, `plan: starter`) for a paid plan, but it is no
-  longer the default and no longer needed on Free.
-- **WhatsApp that survives sleep** (`backend/next_api.py`,
-  `whatsapp-sidecar/src/session.js`): the linked-device credentials are saved to
-  the `ora_mini_kv` table (debounced, ≤ 512 KB, never in a snapshot or export) and
-  restored on boot, so a wake-up costs a reconnect instead of a QR pairing. The
-  bridge is loopback-only; `/api/whatsapp/pairing?token=…` proxies the QR (and the
-  pairing code) to the owner without exposing the sidecar secret.
-- **Tick schedule** (`.github/workflows/companion-tick.yml`): deliberately left at
-  30 minutes because that is now the WhatsApp catch-up cadence. Change it to
-  `cron: '47 4,10,16 * * *'` if you would rather have the ~340 h back than
-  twice-hourly WhatsApp catch-up (07:47, 13:47, 19:47 in Africa/Nairobi).
+- **One container** (`Dockerfile`, `render.yaml`): a single Python image deployed
+  as one Docker web service. Phase 1 (Dec 2026) removed the embedded Node
+  WhatsApp bridge and the Telegram bot, so there is no sidecar left to supervise.
+- **Tick schedule** (`.github/workflows/companion-tick.yml`): every 30 minutes
+  for the bounded companion check (weather updates, alert expiry, daily
+  briefing). Change it to `cron: '47 4,10,16 * * *'` if you would rather have
+  the ~340 h back than twice-hourly checks (07:47, 13:47, 19:47 in
+  Africa/Nairobi).
 - **Compression** (`backend/next_api.py`): gzip for JSON responses above 500 bytes.
   Workspace snapshots are highly repetitive JSON and shrink by roughly 80%.
   Downloads are skipped because they are already compressed.
@@ -97,8 +89,9 @@ the 730 h line in the table above, and no amount of tuning removes it.
 - **Store** (`backend/mini/store.py`): pooled Postgres connections (no TLS
   handshake per request) and a five-second read cache that every mutation
   refreshes. One request used to parse the whole workspace three or four times.
-- **Startup**: the Telegram webhook is re-registered at most once a week (or after
-  a URL change or failure) instead of on every cold start.
+- **Startup**: if Postgres is unreachable at boot (e.g. a quota refusal), the
+  store retries in the background with backoff and `/api/health` reports 503
+  until connected — the process stays up instead of crash-looping.
 - **Server flags**: `--workers 1 --limit-concurrency 32 --timeout-keep-alive 5`,
   which protects 512 MB of RAM without changing behaviour.
 
@@ -107,7 +100,7 @@ the 730 h line in the table above, and no amount of tuning removes it.
 1. **Do not add a keep-alive.** No uptime pinger, no cron-job.org warm-up, no
    self-ping. They work by spending the whole monthly allowance.
 2. **Do not add a second free service.** Upgrade to a paid instance or combine the
-   work into this process — that is exactly what the WhatsApp bridge does now.
+   work into this process instead of running a second always-on service.
 3. **Budget a wake pattern before adding it.** A schedule that fires every N
    minutes costs about `1440 × 15 / N` hours a month (the 15-minute idle window):
 

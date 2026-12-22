@@ -1,9 +1,0 @@
-services:
-  ora-backend:
-    build: .
-    restart: unless-stopped
-    env_file: .env.production
-    ports:
-      - "8000:8000"
-    environment:
-      APP_ENV: production

@@ -11,7 +11,6 @@ import operator
 import os
 import re
 import time
-import uuid
 from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
 from urllib.parse import quote, urlencode, urlparse

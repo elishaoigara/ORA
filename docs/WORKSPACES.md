@@ -1,10 +1,10 @@
 # ORA Projects and Desktop — companion 2.2
 
-This release adds project workspaces, dated and correctable project facts, project chat with selected attachments, signed GitHub event ingestion, connection checks, and a paired desktop job runner. Web and Android use the same authenticated backend and Neon workspace.
+This release adds project workspaces, dated and correctable project facts, project chat with selected attachments, signed GitHub event ingestion, connection checks, and a paired desktop job runner. Web and Android use the same authenticated backend and Postgres workspace.
 
 ## Deploy and rebuild
 
-Keep the existing Render service, Neon DATABASE_URL, owner token, CORS settings and notification credentials. No new database service is required; new collections are initialized as used.
+Keep the existing Render service, Postgres DATABASE_URL, owner token, CORS settings and notification credentials. No new database service is required; new collections are initialized as used.
 
 Render uses `backend` as root, installs `requirements-mini.txt`, and starts:
 
