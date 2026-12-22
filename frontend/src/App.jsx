@@ -367,8 +367,7 @@ export default function App() {
   const [readinessLoading, setReadinessLoading] = useState(false);
   const [googleConnected, setGoogleConnected] = useState(null);
   const [shareStatus, setShareStatus] = useState("");
-  const [voices, setVoices] = useState([]);
-  const [voice, setVoice] = useState(saved("voice", ""));
+  const [speaking, setSpeaking] = useState(false);
   const [autoSpeak, setAutoSpeak] = useState(false);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -379,6 +378,8 @@ export default function App() {
   const [outbox, setOutbox] = useState(saved("outbox", []));
   const [pendingChat, setPendingChat] = useState(saved("pendingChat"));
   const recorder = useRef(null);
+  const speechAudio = useRef(null);
+  const speechToken = useRef(0);
   const recordingTimer = useRef(null);
   const conversation = useRef(null);
   const bottom = useRef(null);
@@ -392,13 +393,82 @@ export default function App() {
   const lastActivity = useRef(0);
   const failures = useRef(0);
 
+  // One ORA voice: replies are synthesized by the backend speech service
+  // (a single configured voice) and played chunk-by-chunk, so ORA sounds
+  // the same on every device. The browser voice is only an offline fallback.
+  const stopSpeech = () => {
+    speechToken.current += 1;
+    if (speechAudio.current) {
+      speechAudio.current.pause();
+      speechAudio.current = null;
+    }
+    window.speechSynthesis?.cancel();
+    setSpeaking(false);
+  };
+  const speak = async (text) => {
+    const clean = (text || "")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/[*#`_>~]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) return;
+    stopSpeech();
+    const mine = speechToken.current;
+    const chunks = [];
+    for (const sentence of clean.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) || [clean]) {
+      let part = sentence.trim();
+      while (part.length > 180) {
+        const cut = part.lastIndexOf(" ", 180);
+        const at = cut > 60 ? cut : 180;
+        chunks.push(part.slice(0, at).trim());
+        part = part.slice(at).trim();
+      }
+      if (part) chunks.push(part);
+    }
+    if (!chunks.length) return;
+    setSpeaking(true);
+    let done = 0;
+    try {
+      const base = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+      for (const chunk of chunks) {
+        if (speechToken.current !== mine) return;
+        const response = await fetch(`${base}/api/v2/speech`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${saved("token") || ""}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ text: chunk }),
+        });
+        if (speechToken.current !== mine) return;
+        if (!response.ok) throw new Error("Speech service unavailable");
+        const audio = new Audio(URL.createObjectURL(await response.blob()));
+        speechAudio.current = audio;
+        await new Promise((resolve, reject) => {
+          audio.onended = resolve;
+          audio.onerror = reject;
+          audio.play().catch(reject);
+        });
+        URL.revokeObjectURL(audio.src);
+        if (speechAudio.current === audio) speechAudio.current = null;
+        done += 1;
+      }
+    } catch {
+      if (speechToken.current === mine && window.speechSynthesis) {
+        const utterance = new SpeechSynthesisUtterance(chunks.slice(done).join(" "));
+        utterance.rate = 0.98;
+        window.speechSynthesis.speak(utterance);
+      }
+    } finally {
+      if (speechToken.current === mine) setSpeaking(false);
+    }
+  };
+
   const resetSessionUi = useCallback((notice = "") => {
     sessionActive.current = false;
     if (recorder.current?.state === "recording") {
       discardRecording.current = true;
       recorder.current.stop();
     }
-    window.speechSynthesis?.cancel();
+    stopSpeech();
     setAuthenticated(false);
     setData(null);
     setStatus("not-connected");
@@ -423,7 +493,6 @@ export default function App() {
     setReadinessError("");
     setReadinessLoading(false);
     setShareStatus("");
-    setVoice("");
     setAutoSpeak(false);
     setRecording(false);
     setTranscribing(false);
@@ -601,13 +670,6 @@ export default function App() {
     save("pendingChat", pendingChat);
   }, [pendingChat]);
   useEffect(() => {
-    const load = () => setVoices(window.speechSynthesis?.getVoices() || []);
-    load();
-    window.speechSynthesis?.addEventListener("voiceschanged", load);
-    return () =>
-      window.speechSynthesis?.removeEventListener("voiceschanged", load);
-  }, []);
-  useEffect(() => {
     if (page !== "chat") {
       followChat.current = true;
       return;
@@ -620,18 +682,10 @@ export default function App() {
     () => () => {
       clearTimeout(recordingTimer.current);
       if (recorder.current?.state === "recording") recorder.current.stop();
-      window.speechSynthesis?.cancel();
+      stopSpeech();
     },
     [],
   );
-  const speak = (text) => {
-    if (!window.speechSynthesis) return;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text.replace(/[*#`]/g, ""));
-    utterance.voice = voices.find((v) => v.voiceURI === voice) || null;
-    utterance.rate = 0.98;
-    window.speechSynthesis.speak(utterance);
-  };
   const run = async (fn) => {
     setError("");
     setBusy(true);
@@ -1266,7 +1320,8 @@ export default function App() {
                   type="button"
                   className="icon-button"
                   aria-label="Stop voice playback"
-                  onClick={() => window.speechSynthesis?.cancel()}
+                  disabled={!speaking}
+                  onClick={stopSpeech}
                 >
                   <Icon name="sound" />
                 </button>
@@ -1713,23 +1768,17 @@ export default function App() {
 
                   <section id="voice" className="panel settings-panel">
                     <h2>Voice</h2>
-                    <label>
-                      Available browser voices
-                      <select value={voice} onChange={(event) => {
-                        setVoice(event.target.value);
-                        save("voice", event.target.value);
-                      }}>
-                        <option value="">System default</option>
-                        {voices.map((item) => <option key={item.voiceURI} value={item.voiceURI}>{item.name} · {item.lang}</option>)}
-                      </select>
-                    </label>
-                    {!voices.length && <small>No installed browser voices are available yet. The system default may still work.</small>}
-                    <button className="button secondary" type="button" onClick={() => speak("Hello. I’m ORA. Let’s make a little room for your next useful step.")}><Icon name="sound" /> Preview voice</button>
+                    <div className="voice-card">
+                      <div>
+                        <strong>ORA voice</strong>
+                        <p className="muted">One consistent voice on every device, generated by ORA’s speech service. If that service is unavailable, your browser’s default voice is used instead.</p>
+                      </div>
+                      <button className="button secondary" type="button" onClick={() => speak("Hello. I’m ORA. Let’s make a little room for your next useful step.")}><Icon name="sound" /> Preview voice</button>
+                    </div>
                     <label className="toggle">
                       <input type="checkbox" checked={autoSpeak} onChange={(event) => setAutoSpeak(event.target.checked)} />
                       Read replies aloud in this session only
                     </label>
-                    <p className="muted">Playback uses an available browser speech engine. Voice selection and automatic playback are kept for this session’s preferences only.</p>
                   </section>
 
                   <section id="your-rhythm" className="panel settings-panel">

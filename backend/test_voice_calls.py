@@ -65,3 +65,18 @@ class VoiceCallsTests(unittest.TestCase):
             result=speech('Hello')
             self.assertTrue(result.startswith(b'OggS'))
             self.assertEqual(call.call_args.kwargs['json']['response_format'],'wav')
+
+    def test_speech_endpoint_requires_auth_and_returns_audio(self):
+        self.assertEqual(self.client.post('/api/v2/speech',json={'text':'Hello'}).status_code,401)
+        with patch('next_api.synthesize_speech',return_value=b'fake-ogg') as synth:
+            response=self.client.post('/api/v2/speech',headers=self.owner,json={'text':'  Hello Ora.  '})
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.content,b'fake-ogg')
+        self.assertIn('audio/ogg',response.headers['content-type'])
+        synth.assert_called_once_with('Hello Ora.')
+
+    def test_speech_endpoint_propagates_unavailable_without_leaking(self):
+        with patch('next_api.synthesize_speech',side_effect=HTTPException(503,'Spoken replies need GROQ_API_KEY on Render.')):
+            response=self.client.post('/api/v2/speech',headers=self.owner,json={'text':'Hello'})
+        self.assertEqual(response.status_code,503)
+        self.assertIn('GROQ_API_KEY',response.json()['detail'])

@@ -26,6 +26,7 @@ from mini.intelligence import respond, suggestions, ai_provider
 from mini.tools import Runtime, catalog, visible, BY_NAME, public_run, allowed_repos
 from mini.artifacts import metadata as file_metadata, render as render_file
 from mini.companion import weather_check, dispatch, daily_check, delivery_status
+from mini.voice import speech as synthesize_speech
 import re
 
 store = None
@@ -634,6 +635,30 @@ async def transcribe(file: UploadFile = File(...), auth=Depends(identity)):
         return await run_in_threadpool(call)
     except Exception:
         raise HTTPException(503, 'Voice transcription unavailable. Try typing your message.')
+
+
+class SpeechRequest(BaseModel):
+    # One short chunk per request; the client splits long replies itself
+    # (the synthesis helper caps input at 200 chars per Groq request).
+    text: str = Field(min_length=1, max_length=200)
+
+
+@app.post('/api/v2/speech')
+async def speech_reply(payload: SpeechRequest, auth=Depends(identity)):
+    """The one ORA voice: synthesized server-side so it sounds identical on
+    every device. Clients chunk long replies into <=200-char requests."""
+    limited('speech:' + auth['id'], 20)
+    text = payload.text.strip()
+    if not text:
+        raise HTTPException(422, 'Say something first.')
+    try:
+        from starlette.concurrency import run_in_threadpool
+        audio = await run_in_threadpool(synthesize_speech, text)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, 'Spoken replies are unavailable right now. Text replies still work.')
+    return Response(content=audio, media_type='audio/ogg')
 
 
 @app.post('/api/v2/documents')
