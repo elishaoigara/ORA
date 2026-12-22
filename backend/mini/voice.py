@@ -8,6 +8,24 @@ import requests
 from fastapi import HTTPException
 
 MAX_AUDIO = 8 * 1024 * 1024
+MAX_INPUT = 200
+# JARVIS-inspired ORA voice: Groq's deep, expressive male "daniel" persona,
+# spoken calmly and politely (Orpheus vocal direction). Override both with
+# GROQ_TTS_VOICE / GROQ_TTS_STYLE on Render; an empty style disables it.
+DEFAULT_VOICE = 'daniel'
+DEFAULT_STYLE = '[calm and polite]'
+
+
+def styled_input(text, model=None, style=None):
+    spoken = str(text or '').strip()
+    model_id = (model or os.getenv('GROQ_TTS_MODEL', 'canopylabs/orpheus-v1-english')).lower()
+    direction = (os.getenv('GROQ_TTS_STYLE', DEFAULT_STYLE) if style is None else style) or ''
+    direction = direction.strip()
+    if direction and not direction.startswith('['):
+        direction = f'[{direction}]'
+    if direction and 'arabic' not in model_id and not spoken.startswith('['):
+        spoken = f'{direction} {spoken}'
+    return spoken[:MAX_INPUT]
 
 
 def bounded_audio(response, limit=MAX_AUDIO):
@@ -27,10 +45,12 @@ def speech(text):
         raise HTTPException(503, 'Spoken replies need GROQ_API_KEY on Render.')
     try:
         import imageio_ffmpeg
+        model = os.getenv('GROQ_TTS_MODEL', 'canopylabs/orpheus-v1-english')
         with requests.post('https://api.groq.com/openai/v1/audio/speech',
             headers={'Authorization': 'Bearer ' + os.environ['GROQ_API_KEY']},
-            json={'model': os.getenv('GROQ_TTS_MODEL', 'canopylabs/orpheus-v1-english'),
-                  'voice': os.getenv('GROQ_TTS_VOICE', 'troy'), 'input': text[:200],
+            json={'model': model,
+                  'voice': os.getenv('GROQ_TTS_VOICE') or DEFAULT_VOICE,
+                  'input': styled_input(text, model),
                   'response_format': 'wav'}, stream=True, timeout=(5, 45)) as response:
             wav = bounded_audio(response)
         with tempfile.TemporaryDirectory(prefix='ora-voice-') as directory:

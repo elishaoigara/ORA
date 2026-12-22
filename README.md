@@ -177,7 +177,9 @@ redeploy. `ORA_DAILY_AI_REQUESTS` caps chat requests/day (durable counter).
 
 Groq **side services run regardless of the chat provider** and need
 `GROQ_API_KEY`: voice-note transcription (`POST /api/v2/transcribe`, Whisper),
-spoken replies (TTS in `mini/voice.py`), and image analysis
+spoken replies (TTS in `mini/voice.py` — default JARVIS-inspired `daniel`
+voice with a `[calm and polite]` delivery direction; tune via
+`GROQ_TTS_VOICE` / `GROQ_TTS_STYLE`), and image analysis
 (`GROQ_VISION_MODEL`, 20/day cap) plus its readiness probe. Deleting the Groq
 key keeps Talk text working (on Arena/DeepSeek) but breaks voice and images.
 
